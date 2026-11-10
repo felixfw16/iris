@@ -81,6 +81,57 @@ message rather than a crash.
 > support, that flag is false and audio goes to Apple for transcription. Confirm this on
 > target hardware before any claim that Iris transcribes only on device.
 
+Two Android classes hold pure decision logic and have no iOS counterpart. `VoiceEndpoint.java`
+decides when an utterance starts and ends from frame RMS, with an adaptive noise threshold, an
+80 ms onset requirement, and a 30 second bound on continuous noise. `AssistantToolRouter.java`
+maps a question to `detect_objects`, `read_text`, or no tool by keyword, and is called from
+`QwenService.kt:35`. On iOS, endpointing is delegated to `SFSpeechRecognizer`, which signals
+completion through `result.isFinal`, with a 32 second deadline in the wait loop at
+`SpeechService.swift:120`. The outcome is similar and the mechanism is not: the five behaviours
+asserted in `test/native/VoiceEndpointCheck.java`, including single-impulse rejection and
+onset pre-roll, are Apple's internals on iOS and are neither replicated nor observable. 
+
+Both platforms return an empty string from `listen` in some cases, and the empty string is
+handled badly on both. `lib/main.dart:298` coalesces a null transcript to `''`, `parseCommand('')`
+falls through every keyword test to `VoiceCommand.unknown` at `lib/domain.dart:68`, and the
+switch then speaks the unrecognised-command prompt at `lib/main.dart:329`. The user is told
+their command was not recognised when in fact nothing was transcribed, which sends them to
+rephrase a command that may have been correct. This is a shared defect in the Dart layer, not
+an iOS one: Android reaches it through `!endpoint.hasSpeech()` at `SpeechService.kt:81`, which
+fires after 8 seconds of silence, on a single impulse, or on under 160 ms of voiced audio.
+
+Two qualifications bound it. Cancellation is not part of the defect: `_stop()` bumps
+`_generation` at `lib/main.dart:187` and the guard at `:299` returns before the switch, so
+Berhenti yields silence by design. The parser is also behaving as specified, with
+`test/domain_test.dart:55` asserting `parseCommand('') == VoiceCommand.unknown`, so the
+conflation lives in `_listen`, which treats nothing-heard and heard-but-unrecognised as one
+case, and not in `parseCommand`. The "Memahami ucapan Anda." cue is skipped identically on
+both platforms, at `SpeechService.kt:82` and `SpeechService.swift:151`, because both sit after
+the empty-string returns, so neither platform gives the user a cue before the wrong prompt.
+
+Two divergences remain after that correction. Android transcribes whatever it captured when
+`VoiceEndpoint` hits its 30 second elapsed bound, because `hasSpeech()` is true by then, so a
+user who talks past the bound still gets an answer; iOS returns an empty string if the 32
+second deadline expires with no final result, so the same user reaches the misdiagnosis above.
+And the ceiling on silence differs: `VoiceEndpoint` abandons an unstarted utterance at 8
+seconds, while the iOS wait loop has no equivalent early exit and can hold the microphone for
+the full 32 seconds. What `SFSpeechRecognizer` actually does on sustained silence is Apple's
+internals and we have not observed it on hardware, so the 8 second against 32 second figure is
+the source-level ceiling, not a measured wait.
+
+`_askQwen` passes an untrimmed-empty question through on both platforms. `MainActivity.kt:145`
+and `SessionHost.swift:177` both trim and neither checks for an empty result before invoking
+the model. On iOS this is masked today because `QwenService.swift` throws first.
+
+The tool router is dead code on iOS rather than a missing feature, because
+`QwenService.swift` throws before any routing happens, which the free-form questions row above
+already records. It becomes a real gap at the point an SLM runtime is wired for iOS, and the
+router has to be ported with it to keep the mapping deterministic.
+
+Both files under `test/native/` compile against `id.sahabatnetra.app` and exercise Android
+classes only, so running the full suite on the Windows host leaves these two components
+unverified on iOS. We have not run either check, here or anywhere.
+
 ## What you run once Xcode is installed
 
 The generated half is missing: `Runner.xcodeproj`, `Runner.xcworkspace`,
