@@ -5,14 +5,10 @@ import 'domain.dart';
 import 'native_bridge.dart';
 import 'rupiah.dart';
 
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  // Portrait only: the phone is held upright at chest height, and the ARCore camera
-  // rotation and preview texture are set up for that (landscape showed a sideways, cropped view).
-  unawaited(SystemChrome.setPreferredOrientations(
-      [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]));
-  runApp(const NetraApp());
-}
+// Any orientation: a tablet is usually held landscape. Locked to portrait, MIUI showed IRIS as
+// a narrow column whose preview hid the sides of the frame that walking mode still measured
+// ("it measured the desk on the left that was not on screen"). The camera now follows the screen.
+void main() => runApp(const NetraApp());
 
 const _ink = Color(0xff0b1114);
 const _panel = Color(0xff142026);
@@ -191,10 +187,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _depthSource = event['source'] as String? ?? _depthSource;
     });
     if (_phase != Phase.idle) return;
+    // The panel always shows the full current cue; the voice says a short one only on change.
+    _show(text);
     // Let a Gemma hazard warning finish unless the path cue says stop.
     if (now - _hazardAt < 4000 && level < 2) return;
-    if (_cues.accept(text, level, now)) {
-      unawaited(_say(text));
+    final key = event['key'] as String? ?? text;
+    final say = event['say'] as String? ?? text;
+    final urgent = _cues.decide(key, level, now);
+    if (urgent != null) {
+      unawaited(_cue(say, key, level, urgent, now));
       return;
     }
     // Quiet moment: name a landmark not announced in the last 20 seconds.
@@ -202,11 +203,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       for (final mark in (event['landmarks'] as List? ?? []).cast<String>()) {
         final key = mark.split(',').first;
         if (now - (_landmarks[key] ?? -100000) > 20000) {
-          _landmarks[key] = now;
-          unawaited(_say(mark));
+          // Never cut a cue short for a landmark: skipped while speech is playing.
+          unawaited(_native
+              .call<bool>('speakCue', {'text': mark, 'urgent': false})
+              .then((spoken) {
+            if (spoken == true) _landmarks[key] = now;
+          }, onError: (Object _) {}));
           return;
         }
       }
+    }
+  }
+
+  /// Speaks a short walking cue; normal cues never cut off speech that is still playing.
+  Future<void> _cue(String say, String key, int level, bool urgent, int now) async {
+    try {
+      final spoken = await _native
+          .call<bool>('speakCue', {'text': say, 'urgent': urgent});
+      if (spoken == true) {
+        _cues.spoken(key, level, now);
+        _lastNarration = say;
+      }
+    } on PlatformException catch (_) {
+      // The cue stays on screen; the next frame retries.
     }
   }
 
@@ -407,9 +426,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     await _stop();
                     await _say('Berhenti.');
                   },
+            // contain, not cover: what is on screen is exactly the frame being measured.
             child: _walking && _frame != null
                 ? FittedBox(
-                    fit: BoxFit.cover,
+                    fit: BoxFit.contain,
                     clipBehavior: Clip.hardEdge,
                     child: SizedBox(
                       width: _frameTurns.isOdd ? 480 : 640,

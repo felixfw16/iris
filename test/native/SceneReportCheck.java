@@ -47,6 +47,15 @@ public final class SceneReportCheck {
         List<Item> kept = SceneReport.relevant(Arrays.asList(Item.of("rumah", .1, .1, .5, .5, 1.1),
             Item.of("lemari", 0, 0, .9, .9, 1.0), Item.of("kursi", .4, .5, .6, .9, 1.8)));
         check(kept.size() == 1 && kept.get(0).label.equals("kursi"), kept.size() + " kept");
+        // Spoken walking cues: short, and keyed without names or numbers.
+        String[] said = SceneReport.speech(stop, Arrays.asList(Item.of("kursi", .40, .5, .62, .95, .7)));
+        check(said[1].equals("Berhenti, kursi. Ke kiri.") && said[0].equals("berhenti kiri"), said[1]);
+        String[] other = SceneReport.speech(PathGuide.cue(scene(3, 3, .6, 3, 3), 100), Arrays.asList(Item.of("meja", .40, .5, .62, .95, .6)));
+        check(other[0].equals(said[0]), "same state, different object and distance: same key");
+        String[] caution = SceneReport.speech(PathGuide.cue(scene(3, 3, 1.4, 3, 3), 100), new java.util.ArrayList<>());
+        check(caution[1].startsWith("Pelan, 1,5 meter."), caution[1]);
+        check(SceneReport.speech(PathGuide.cue(scene(4, 4, 4, 4, 4), 100), new java.util.ArrayList<>())[1].equals("Lurus."), "clear");
+        check(SceneReport.speech(stop, Arrays.asList(Item.of("tangga", .3, .4, .7, 1, 2.0)))[1].equals("Awas, tangga."), "hazard first");
         System.out.println("SceneReport: " + count + " checks passed");
     }
 }

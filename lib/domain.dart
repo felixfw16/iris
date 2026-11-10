@@ -40,23 +40,52 @@ Request parseRequest(String speech) {
   return Request.guide;
 }
 
-/// Walking cues arrive about every 1.5 s; speak only what changed, but repeat a
-/// standing cue every few seconds so the user knows guidance is still running.
+/// Decides when a walking cue is spoken aloud.
 class CueGate {
-  String _last = '';
-  int _lastAt = -100000;
-  bool accept(String text, int level, int now) {
-    // Compare the instruction without its numbers, so "1,2 meter" vs "1,3 meter" stays quiet.
-    final key = '$level ${text.replaceAll(RegExp(r'\d+(,\d+)? meter'), '')}';
-    final repeatAfter = level >= 2 ? 3000 : 6000;
-    if (key == _last && now - _lastAt < repeatAfter) return false;
-    _last = key;
-    _lastAt = now;
-    return true;
+  String _spoken = '';
+  int _spokenLevel = 0;
+  int _spokenAt = -100000;
+  String _pending = '';
+  int _pendingCount = 0;
+
+  /// Walking cues arrive every ~0.4 s. Speaking each one made them cut each other off, so the
+  /// user heard only stale sentence starts. Now: speech only when the cue's [key] (state and
+  /// steering side, no names or numbers) changes and holds for two frames; a more urgent level
+  /// is spoken at once. Returns null to stay quiet, otherwise whether it may interrupt speech.
+  /// Distance in between is conveyed by the native beep, not the voice.
+  bool? decide(String key, int level, int now) {
+    if (key == _spoken) {
+      _pending = '';
+      _pendingCount = 0;
+      // A standing cue is repeated rarely, stop more often than clear.
+      final repeatAfter = level >= 2 ? 4000 : (level == 1 ? 8000 : 15000);
+      return now - _spokenAt >= repeatAfter ? level >= 2 : null;
+    }
+    if (key == _pending) {
+      _pendingCount++;
+    } else {
+      _pending = key;
+      _pendingCount = 1;
+    }
+    final escalation = level > _spokenLevel || key.startsWith('awas');
+    if (escalation) return true;
+    return _pendingCount >= 2 ? level >= 2 : null;
+  }
+
+  /// Records a cue that was actually spoken (a dropped one is retried on the next frame).
+  void spoken(String key, int level, int now) {
+    _spoken = key;
+    _spokenLevel = level;
+    _spokenAt = now;
+    _pending = '';
+    _pendingCount = 0;
   }
 
   void reset() {
-    _last = '';
-    _lastAt = -100000;
+    _spoken = '';
+    _spokenLevel = 0;
+    _spokenAt = -100000;
+    _pending = '';
+    _pendingCount = 0;
   }
 }

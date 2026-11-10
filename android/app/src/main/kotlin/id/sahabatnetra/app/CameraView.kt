@@ -45,9 +45,11 @@ class CameraView(context: Context, private val host: MainActivity) : PlatformVie
             try {
                 val camera = future.get(); provider = camera
                 camera.unbindAll()
-                val p = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }; previewUseCase = p
+                // Frames follow the current screen rotation so "left" in the frame is left on screen.
+                @Suppress("DEPRECATION") val turn = host.windowManager.defaultDisplay.rotation
+                val p = Preview.Builder().setTargetRotation(turn).build().also { it.setSurfaceProvider(preview.surfaceProvider) }; previewUseCase = p
                 @Suppress("DEPRECATION")
-                val a = ImageAnalysis.Builder().setTargetResolution(android.util.Size(960, 720))
+                val a = ImageAnalysis.Builder().setTargetRotation(turn).setTargetResolution(android.util.Size(960, 720))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888).build()
                 analysis = a
                 a.setAnalyzer(cameraExecutor) { proxy ->

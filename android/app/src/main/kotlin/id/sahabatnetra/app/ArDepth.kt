@@ -51,6 +51,7 @@ class ArDepth(private val activity: Activity) : AutoCloseable {
     private var session: Session? = null
     private var egl: Triple<EGLDisplay, EGLContext, EGLSurface>? = null
     private var rotation = 90
+    private var cameraId = ""
     private var empty = 0
     private var previewAt = 0L
     /** Live preview at ~10 fps: a sensor-orientation JPEG plus the clockwise rotation to show it upright. */
@@ -79,7 +80,8 @@ class ArDepth(private val activity: Activity) : AutoCloseable {
         val texture = IntArray(1).also { GLES20.glGenTextures(1, it, 0) }[0]
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
         created.setCameraTextureName(texture)
-        rotation = uprightRotation(created.cameraConfig.cameraId)
+        cameraId = created.cameraConfig.cameraId
+        rotation = uprightRotation(cameraId)
         created.resume()
         session = created
         empty = 0
@@ -90,6 +92,7 @@ class ArDepth(private val activity: Activity) : AutoCloseable {
     fun capture(): Frame? = run {
         val active = checkNotNull(session) { "ARCore belum berjalan." }
         val frame = active.update()
+        rotation = uprightRotation(cameraId) // the tablet may have been turned since the last frame
         val image = try { frame.acquireCameraImage() } catch (_: NotYetAvailableException) { waiting("camera image", frame.camera.trackingState); return@run null }
         val bitmap = image.use { upright(decode(it)) }
         val depthImage = try { frame.acquireDepthImage16Bits() } catch (_: NotYetAvailableException) { bitmap.recycle(); waiting("depth", frame.camera.trackingState); return@run null }
@@ -134,9 +137,10 @@ class ArDepth(private val activity: Activity) : AutoCloseable {
         try { thread.submit(action).get() } catch (error: ExecutionException) { throw error.cause ?: error }
 
     /** CPU images come in sensor orientation; rotate them like CameraX does for portrait use. */
+    private var sensorOrientation: Int? = null
     private fun uprightRotation(cameraId: String): Int {
-        val manager = activity.getSystemService(CameraManager::class.java)
-        val sensor = manager.getCameraCharacteristics(cameraId).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val sensor = sensorOrientation ?: (activity.getSystemService(CameraManager::class.java)
+            .getCameraCharacteristics(cameraId).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90).also { sensorOrientation = it }
         @Suppress("DEPRECATION") val display = activity.windowManager.defaultDisplay.rotation * 90
         return (sensor - display + 360) % 360
     }

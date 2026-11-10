@@ -99,6 +99,34 @@ public final class SceneReport {
         return (String.join(" ", warnings) + " " + path).trim();
     }
 
+    /**
+     * What to say aloud while walking, kept short so it ends before the situation changes.
+     * [0] is a stable key (state and steering side, no names or numbers): speech repeats only
+     * when the key changes, so "1,2 m" vs "1,3 m" or "kursi" vs "halangan" stays quiet.
+     * [1] is the phrase. Continuous distance feedback is the beep, not the voice.
+     */
+    public static String[] speech(PathGuide.Cue cue, List<Item> items) {
+        for (Item item : items) if (HAZARDS.contains(item.label) && item.meters != null && item.meters <= 3)
+            return new String[] {"awas " + item.label, "Awas, " + item.label + "."};
+        String side = cue.text.contains("kiri") ? "kiri" : cue.text.contains("kanan") ? "kanan" : "";
+        Item blocker = null;
+        for (Item item : items) {
+            boolean centre = item.right > .35 && item.left < .65;
+            if (centre && item.meters != null && item.meters <= cue.meters[2] + .5 && (blocker == null || item.meters < blocker.meters)) blocker = item;
+        }
+        if (cue.level == PathGuide.STOP) {
+            String what = blocker == null ? "" : ", " + blocker.label;
+            return new String[] {"berhenti " + side, "Berhenti" + what + "." + (side.isEmpty() ? "" : " Ke " + side + ".")};
+        }
+        if (cue.level == PathGuide.CAUTION) {
+            // Half-metre steps: the phrase only changes when the distance really did.
+            double ahead = Math.round(cue.meters[2] * 2) / 2.0;
+            return new String[] {"pelan " + side, "Pelan, " + SpatialGuide.meters(ahead) + " meter." + (side.isEmpty() ? "" : " Geser " + side + ".")};
+        }
+        if (cue.meters[2] >= PathGuide.FAR) return new String[] {"belum", "Gerakkan pelan."};
+        return new String[] {"lurus", "Lurus."};
+    }
+
     /** Landmarks worth announcing once while walking, e.g. "Pintu, 2,1 meter, 20 derajat ke kanan." */
     public static List<String> landmarks(List<Item> items, double fov) {
         List<String> result = new ArrayList<>();

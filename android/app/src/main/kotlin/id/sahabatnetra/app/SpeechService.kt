@@ -63,6 +63,18 @@ class SpeechService(private val context: Context, private val models: ModelFiles
             .setUsage(if (talkBack) AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY else AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
     }
+    /**
+     * A walking cue. Cues used to cut each other off every 0.4 s (QUEUE_FLUSH), so the user only
+     * ever heard sentence starts describing the scene of a second ago. Now a normal cue is
+     * dropped while speech is still playing; only an [urgent] one (stop, hazard) interrupts.
+     * Returns whether it was spoken, so the caller can retry it on the next frame.
+     */
+    fun speakCue(text: String, urgent: Boolean): Boolean {
+        if (!urgent && tts?.isSpeaking == true) return false
+        tts?.setSpeechRate(1.15f)
+        try { speak(text) } finally { tts?.setSpeechRate(.9f) }
+        return true
+    }
     fun speak(text: String) {
         // Without an offline Indonesian voice, still speak with the engine's Indonesian default
         // instead of failing silently: a blind user has no other way to get the cue.

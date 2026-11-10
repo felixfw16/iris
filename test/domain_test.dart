@@ -19,18 +19,32 @@ void main() {
     expect(parseRequest('seberapa jauh pintunya?'), Request.guide);
   });
 
-  test('walking cues speak changes and repeat a standing cue later', () {
+  test('walking cues speak only changes, escalate at once, repeat rarely', () {
     final gate = CueGate();
-    expect(gate.accept('Lurus, halangan 3,0 meter.', 0, 0), isTrue);
-    // Only the distance changed: stay quiet.
-    expect(gate.accept('Lurus, halangan 2,8 meter.', 0, 1500), isFalse);
-    expect(gate.accept('Lurus, halangan 2,8 meter.', 0, 6500), isTrue);
-    // A new instruction is spoken at once.
-    expect(gate.accept('Pelan, kursi 1,6 meter. Geser kiri.', 1, 7000), isTrue);
-    expect(gate.accept('Berhenti, kursi 1,0 meter. Lega di kiri.', 2, 7500), isTrue);
-    // Stop repeats sooner than a clear cue.
-    expect(gate.accept('Berhenti, kursi 0,9 meter. Lega di kiri.', 2, 9000), isFalse);
-    expect(gate.accept('Berhenti, kursi 0,9 meter. Lega di kiri.', 2, 10600), isTrue);
+    // First "lurus" needs two frames before it is spoken.
+    expect(gate.decide('lurus', 0, 0), isNull);
+    expect(gate.decide('lurus', 0, 400), isFalse);
+    gate.spoken('lurus', 0, 400);
+    // The same state stays quiet (distance changes are the beep's job).
+    expect(gate.decide('lurus', 0, 800), isNull);
+    expect(gate.decide('lurus', 0, 10000), isNull);
+    expect(gate.decide('lurus', 0, 15500), isFalse);
+    gate.spoken('lurus', 0, 15500);
+    // Escalation to stop is spoken at once and may interrupt.
+    expect(gate.decide('berhenti kiri', 2, 16000), isTrue);
+    gate.spoken('berhenti kiri', 2, 16000);
+    expect(gate.decide('berhenti kiri', 2, 17000), isNull);
+    expect(gate.decide('berhenti kiri', 2, 20100), isTrue);
+    gate.spoken('berhenti kiri', 2, 20100);
+    // Calming down waits for two frames; one flicker back to "lurus" is ignored.
+    expect(gate.decide('lurus', 0, 20500), isNull);
+    expect(gate.decide('berhenti kiri', 2, 20900), isNull);
+    expect(gate.decide('lurus', 0, 21300), isNull);
+    expect(gate.decide('lurus', 0, 21700), isFalse);
+    // A cue that could not be spoken (speech busy) is retried on the next frame.
+    expect(gate.decide('lurus', 0, 22100), isFalse);
+    // Hazards always go first.
+    expect(gate.decide('awas tangga', 1, 22500), isTrue);
   });
 
 }

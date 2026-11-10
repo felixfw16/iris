@@ -46,6 +46,7 @@ class MainActivity : FlutterFragmentActivity() {
     private lateinit var tips: TipsDepth
     private lateinit var objects: ObjectVision
     private lateinit var ar: ArDepth
+    private val beep = ProximityBeep()
     // One letterbox tensor per thread: the guide (worker) and walking (walker) may detect at once.
     private val vision = VisionInput()
     private val walkVision = VisionInput()
@@ -117,6 +118,7 @@ class MainActivity : FlutterFragmentActivity() {
                 "stop" -> { walking = false; generation = call.argument<Int>("generation") ?: generation + 1; gpt.cancel(); gemma.cancel(); speech.stop(); result.success(null) }
                 "finishListening" -> { speech.finish(); result.success(null) }
                 "speak" -> { speech.speak(call.argument<String>("text") ?: ""); result.success(null) }
+                "speakCue" -> result.success(speech.speakCue(call.argument<String>("text") ?: "", call.argument<Boolean>("urgent") == true))
                 "listen" -> {
                     check(permission(Manifest.permission.RECORD_AUDIO)) { "Aktifkan izin mikrofon terlebih dahulu." }
                     val token = generation
@@ -394,7 +396,11 @@ class MainActivity : FlutterFragmentActivity() {
                     android.util.Log.i("IRIS", "Walk cue $source ${System.currentTimeMillis() - started} ms depth=${arNow != null || depth != null} level=$level " +
                         "sectors=${median.joinToString { "%.1f".format(it) }} items=${items.map { "${it.label}:${it.meters}" }}: $text")
                     if (walking && token == generation) {
+                        // Beep every frame (instant); speech only when the short cue's key changes (Dart).
+                        beep.update(level)
+                        val (key, say) = SceneReport.speech(cue, items).let { it[0] to it[1] }
                         emit(mapOf("type" to "walk", "generation" to token, "level" to level, "text" to text, "source" to source,
+                            "key" to key, "say" to say,
                             "sectors" to median.toList(), "landmarks" to SceneReport.landmarks(items, fieldOfView.toDouble())))
                         if (level == PathGuide.STOP) haptic(250)
                     }
@@ -524,6 +530,11 @@ class MainActivity : FlutterFragmentActivity() {
             catch (_: Exception) { result?.error("export", "Ekspor gagal.", null) }
         }
     }
+    /** The activity handles rotation itself (configChanges), so the camera is rebound here. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!walking) cameraView?.rebind()
+    }
     override fun onResume() {
         super.onResume(); foreground = true
         (getSystemService(SENSOR_SERVICE) as? android.hardware.SensorManager)?.let { sensors ->
@@ -537,7 +548,7 @@ class MainActivity : FlutterFragmentActivity() {
         if (initialized) {
             walking = false; generation++; downloadToken++; gpt.cancel(); gemma.cancel(); speech.stop()
             depthWorker.shutdown(); walker.shutdown(); scout.shutdown(); downloader.shutdown()
-            worker.execute { tips.close(); ar.close(); objects.close(); vision.close(); walkVision.close(); faces.close(); gemma.close(); speech.close(); ocr.close() }; worker.shutdown(); clearFrame()
+            worker.execute { tips.close(); ar.close(); beep.close(); objects.close(); vision.close(); walkVision.close(); faces.close(); gemma.close(); speech.close(); ocr.close() }; worker.shutdown(); clearFrame()
         }
         super.onDestroy()
     }
