@@ -2,56 +2,35 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sahabat_netra/domain.dart';
 
 void main() {
-  test('narration rejects low confidence and invalid metric distances', () {
-    final text = narrateObjects(const [
-      Observation(
-          label: 'kursi', position: 'kiri', confidence: .9, meters: double.nan),
-      Observation(label: 'mobil', position: 'kanan', confidence: .2, meters: 2),
-    ], withDistance: true);
-    expect(text, contains('kursi di kiri'));
-    expect(text, contains('Jarak belum dapat diperkirakan'));
-    expect(text, isNot(contains('mobil')));
-    expect(text, isNot(contains('NaN')));
+  test('spoken requests route to features; everything else goes to the guide',
+      () {
+    expect(parseRequest('pandu saya jalan'), Request.walk);
+    expect(parseRequest('Mulai jalan'), Request.walk);
+    expect(parseRequest('berhenti'), Request.stop);
+    expect(parseRequest('ulangi'), Request.repeat);
+    expect(parseRequest('ada kursi kosong?'), Request.seat);
+    expect(parseRequest('saya mau duduk'), Request.seat);
+    expect(parseRequest('bacakan tulisan ini'), Request.text);
+    expect(parseRequest('ini uang berapa'), Request.rupiah);
+    expect(parseRequest('siapa ini'), Request.family);
+    expect(parseRequest('jelaskan foto'), Request.describe);
+    expect(parseRequest('cara pakai aplikasinya'), Request.help);
+    expect(parseRequest('di depan saya ada apa'), Request.guide);
+    expect(parseRequest('seberapa jauh pintunya?'), Request.guide);
   });
-  test('distance is explicitly approximate and rounded', () {
-    const item = Observation(
-        label: 'kursi', position: 'kiri', confidence: .9, meters: 1.7);
-    expect(item.description, 'kursi di kiri, perkiraan 1,5 meter');
+
+  test('walking cues speak changes and repeat a standing cue later', () {
+    final gate = CueGate();
+    expect(gate.accept('Lurus, halangan 3,0 meter.', 0, 0), isTrue);
+    // Only the distance changed: stay quiet.
+    expect(gate.accept('Lurus, halangan 2,8 meter.', 0, 1500), isFalse);
+    expect(gate.accept('Lurus, halangan 2,8 meter.', 0, 6500), isTrue);
+    // A new instruction is spoken at once.
+    expect(gate.accept('Pelan, kursi 1,6 meter. Geser kiri.', 1, 7000), isTrue);
+    expect(gate.accept('Berhenti, kursi 1,0 meter. Lega di kiri.', 2, 7500), isTrue);
+    // Stop repeats sooner than a clear cue.
+    expect(gate.accept('Berhenti, kursi 0,9 meter. Lega di kiri.', 2, 9000), isFalse);
+    expect(gate.accept('Berhenti, kursi 0,9 meter. Lega di kiri.', 2, 10600), isTrue);
   });
-  test('narration includes ten objects and caps longer lists', () {
-    final text = narrateObjects(List.generate(
-        12,
-        (i) =>
-            Observation(label: 'objek$i', position: 'depan', confidence: .9)));
-    expect(text, contains('objek3'));
-    expect(text, contains('objek9'));
-    expect(text, isNot(contains('objek10')));
-  });
-  test('long narration is not replaced after only a few seconds', () {
-    final gate = NarrationGate();
-    final text = List.filled(10, 'kursi di depan').join('. ');
-    expect(gate.accept(text, 10000, 10000), isTrue);
-    expect(gate.accept('pintu di kiri', 15000, 15000), isFalse);
-    expect(gate.accept('pintu di kiri', 31000, 31000), isTrue);
-  });
-  test('stale results and repeated announcements are suppressed', () {
-    final gate = NarrationGate();
-    expect(gate.accept('kursi', 0, 6000), isFalse);
-    expect(gate.accept('kursi', 10000, 10000), isTrue);
-    expect(gate.accept('meja', 11000, 11000), isFalse);
-    expect(gate.accept('kursi', 15000, 15000), isFalse);
-    expect(gate.accept('kursi', 23000, 23000), isTrue);
-    gate.reset();
-    expect(gate.accept('kursi', 24000, 24000), isTrue);
-  });
-  test('voice commands use words and give stop precedence', () {
-    expect(parseCommand('Tolong baca tulisan.'), VoiceCommand.text);
-    expect(parseCommand('luar ruangan'), VoiceCommand.outdoor);
-    expect(parseCommand('ukur jarak'), VoiceCommand.distance);
-    expect(parseCommand('baca uang rupiah'), VoiceCommand.rupiah);
-    expect(parseCommand('berhenti baca rupiah'), VoiceCommand.stop);
-    expect(parseCommand('berhenti pindai'), VoiceCommand.stop);
-    expect(parseCommand('keluarganya'), VoiceCommand.unknown);
-    expect(parseCommand(''), VoiceCommand.unknown);
-  });
+
 }

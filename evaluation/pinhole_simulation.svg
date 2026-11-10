@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" font-family="sans-serif">
+<rect width="100%" height="100%" fill="white"/>
+<text x="320.0" y="28" font-size="16" font-weight="bold" text-anchor="middle">Simulasi pinhole: objek "orang" (3000 percobaan/jarak)</text>
+<line x1="60" y1="360" x2="580" y2="360" stroke="#333"/>
+<line x1="60" y1="60" x2="60" y2="360" stroke="#333"/>
+<line x1="60.0" y1="360" x2="60.0" y2="365" stroke="#333"/><text x="60.0" y="380" font-size="12" text-anchor="middle">0</text><line x1="154.54545454545456" y1="360" x2="154.54545454545456" y2="365" stroke="#333"/><text x="154.54545454545456" y="380" font-size="12" text-anchor="middle">1</text><line x1="249.0909090909091" y1="360" x2="249.0909090909091" y2="365" stroke="#333"/><text x="249.0909090909091" y="380" font-size="12" text-anchor="middle">2</text><line x1="343.6363636363636" y1="360" x2="343.6363636363636" y2="365" stroke="#333"/><text x="343.6363636363636" y="380" font-size="12" text-anchor="middle">3</text><line x1="438.1818181818182" y1="360" x2="438.1818181818182" y2="365" stroke="#333"/><text x="438.1818181818182" y="380" font-size="12" text-anchor="middle">4</text><line x1="532.7272727272727" y1="360" x2="532.7272727272727" y2="365" stroke="#333"/><text x="532.7272727272727" y="380" font-size="12" text-anchor="middle">5</text><line x1="55" y1="360.0" x2="60" y2="360.0" stroke="#333"/><text x="50" y="364.0" font-size="12" text-anchor="end">0</text><line x1="55" y1="317.14285714285717" x2="60" y2="317.14285714285717" stroke="#333"/><text x="50" y="321.14285714285717" font-size="12" text-anchor="end">1</text><line x1="55" y1="274.2857142857143" x2="60" y2="274.2857142857143" stroke="#333"/><text x="50" y="278.2857142857143" font-size="12" text-anchor="end">2</text><line x1="55" y1="231.42857142857144" x2="60" y2="231.42857142857144" stroke="#333"/><text x="50" y="235.42857142857144" font-size="12" text-anchor="end">3</text><line x1="55" y1="188.57142857142858" x2="60" y2="188.57142857142858" stroke="#333"/><text x="50" y="192.57142857142858" font-size="12" text-anchor="end">4</text><line x1="55" y1="145.71428571428572" x2="60" y2="145.71428571428572" stroke="#333"/><text x="50" y="149.71428571428572" font-size="12" text-anchor="end">5</text><line x1="55" y1="102.85714285714289" x2="60" y2="102.85714285714289" stroke="#333"/><text x="50" y="106.85714285714289" font-size="12" text-anchor="end">6</text><line x1="55" y1="60.0" x2="60" y2="60.0" stroke="#333"/><text x="50" y="64.0" font-size="12" text-anchor="end">7</text>
+<polygon points="201.8,287.6 249.1,263.6 296.4,239.1 343.6,215.1 390.9,191.1 438.2,166.8 485.5,142.8 532.7,118.6 532.7,161.6 485.5,181.7 438.2,200.3 390.9,221.0 343.6,241.3 296.4,260.2 249.1,280.6 201.8,300.1" fill="#80efce" fill-opacity="0.45"/>
+<line x1="60.0" y1="360.0" x2="580.0" y2="124.28571428571428" stroke="#999" stroke-dasharray="6 4"/>
+<polyline points="201.8,294.5 249.1,272.9 296.4,250.6 343.6,228.9 390.9,207.0 438.2,185.4 485.5,163.2 532.7,141.7" fill="none" stroke="#0a7d63" stroke-width="2.5"/>
+<text x="320.0" y="405" font-size="13" text-anchor="middle">Jarak sebenarnya (m)</text>
+<text x="18" y="210.0" font-size="13" text-anchor="middle" transform="rotate(-90 18 210.0)">Jarak estimasi (m)</text>
+<rect x="75" y="60" width="14" height="10" fill="#80efce" fill-opacity="0.45"/>
+<text x="95" y="70" font-size="12">rentang P10–P90</text>
+<line x1="75" y1="84" x2="89" y2="84" stroke="#0a7d63" stroke-width="2.5"/>
+<text x="95" y="88" font-size="12">median estimasi</text>
+<line x1="75" y1="102" x2="89" y2="102" stroke="#999" stroke-dasharray="6 4"/>
+<text x="95" y="106" font-size="12">ideal (estimasi = asli)</text>
+</svg>

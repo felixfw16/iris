@@ -5,7 +5,18 @@ import 'domain.dart';
 import 'native_bridge.dart';
 import 'rupiah.dart';
 
-void main() => runApp(const NetraApp());
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Portrait only: the phone is held upright at chest height, and the ARCore camera
+  // rotation and preview texture are set up for that (landscape showed a sideways, cropped view).
+  unawaited(SystemChrome.setPreferredOrientations(
+      [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]));
+  runApp(const NetraApp());
+}
+
+const _ink = Color(0xff0b1114);
+const _panel = Color(0xff142026);
+const _mint = Color(0xff80efce);
 
 class NetraApp extends StatelessWidget {
   const NetraApp({super.key});
@@ -17,11 +28,11 @@ class NetraApp extends StatelessWidget {
           useMaterial3: true,
           brightness: Brightness.dark,
           colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xff80efce),
+              seedColor: _mint,
               brightness: Brightness.dark,
-              primary: const Color(0xff80efce),
-              surface: const Color(0xff111d23)),
-          scaffoldBackgroundColor: const Color(0xff091318),
+              primary: _mint,
+              surface: _panel),
+          scaffoldBackgroundColor: _ink,
           filledButtonTheme: FilledButtonThemeData(
               style: FilledButton.styleFrom(
                   minimumSize: const Size(64, 58),
@@ -36,6 +47,15 @@ class NetraApp extends StatelessWidget {
       );
 }
 
+/// What IRIS is doing right now; drives the status panel and the talk button.
+enum Phase { idle, listening, working }
+
+const _blue = Color(0xff2f6bff);
+const _cyan = Color(0xff4dd8ff);
+const _orange = Color(0xffff9f43);
+const _green = Color(0xff4cd97b);
+
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
   @override
@@ -44,17 +64,25 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _native = NativeBridge();
-  final _gate = NarrationGate();
+  final _cues = CueGate();
+  final _landmarks = <String, int>{};
+  final _gemma = ValueNotifier<GemmaDownload>(const GemmaDownload());
   StreamSubscription<Map<Object?, Object?>>? _subscription;
   Map<Object?, Object?> _status = {};
-  ScanMode _mode = ScanMode.objects;
-  String _message = 'Selamat datang. Pilih mode, lalu arahkan kamera.';
+  Phase _phase = Phase.idle;
+  bool _walking = false;
+  String _message = 'Tahan tombol biru lalu bicara.';
+  String _heard = '';
   String _lastNarration = '';
-  bool _scanning = false, _busy = false, _listening = false, _online = false;
-  bool _qwenThinking = false;
-  bool _cameraAllowed = false;
-  bool _announceMessage = true;
+  String _depthSource = '';
+  // Live ARCore video while walking (ARCore owns the camera then), rotated upright on screen.
+  Uint8List? _frame;
+  int _frameTurns = 1;
+  List<double> _sectors = const [];
+  bool _online = false, _cameraAllowed = false, _greeted = false;
+  bool _greetRetried = false, _holding = false;
   int _generation = 0;
+  int _hazardAt = -100000;
 
   @override
   void initState() {
@@ -68,11 +96,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _refresh() async {
     try {
       final status = await _native.status();
-      if (mounted)
-        setState(() {
-          _status = status;
-          _cameraAllowed = status['cameraPermission'] == true;
-        });
+      if (!mounted) return;
+      setState(() {
+        _status = status;
+        _cameraAllowed = status['cameraPermission'] == true;
+        if (!_gemma.value.running || status['gemmaDownloading'] != true) {
+          _gemma.value = GemmaDownload(
+              received: (status['gemmaBytes'] as num?)?.toInt() ?? 0,
+              total: (status['gemmaTotal'] as num?)?.toInt() ?? 0,
+              ready: status['gemmaReady'] == true,
+              running: status['gemmaDownloading'] == true);
+        }
+      });
+      if (!_greeted && status['ttsReady'] == true) {
+        _greeted = true;
+        await _say('IRIS siap. Tahan tombol biru di bawah, lalu bicara.');
+      } else if (!_greeted && !_greetRetried) {
+        // The TTS voice list may still be loading at start-up.
+        _greetRetried = true;
+        Timer(const Duration(seconds: 2), () => unawaited(_refresh()));
+      }
     } on PlatformException catch (error) {
       _show(error.message ?? 'Tidak dapat membaca status perangkat.');
     } on MissingPluginException {
@@ -80,54 +123,90 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  void _show(String text, {bool announce = true}) {
-    if (mounted) {
-      setState(() {
-        _message = text;
-        _announceMessage = announce;
-      });
-    }
+  void _show(String text) {
+    if (mounted) setState(() => _message = text);
   }
 
   Future<void> _say(String text) async {
-    _show(text, announce: false);
+    _show(text);
     _lastNarration = text;
     try {
       await _native.speak(text);
     } on PlatformException catch (_) {
-      if (_message == text) _show(text);
+      // The text stays on screen and in the live region for TalkBack.
     }
   }
 
   void _onEvent(Map<Object?, Object?> event) {
     if (!mounted) return;
-    if (event['type'] == 'ready') {
+    final type = event['type'];
+    final current = event['generation'] == null || event['generation'] == _generation;
+    if (type == 'ready') {
       unawaited(_refresh());
-      return;
-    }
-    if (event['type'] == 'status') {
-      if (event['generation'] != null && event['generation'] != _generation)
-        return;
-      _show(event['message'] as String? ?? '');
-      return;
-    }
-    if (event['type'] == 'error') {
+    } else if (type == 'status') {
+      if (current && _phase != Phase.idle) _show(event['message'] as String? ?? '');
+    } else if (type == 'error') {
+      setState(() => _walking = false);
       unawaited(_say(event['message'] as String? ?? 'Pemrosesan gagal.'));
+    } else if (type == 'preview' && _walking && current) {
+      final bytes = event['jpeg'];
+      if (bytes is Uint8List) {
+        setState(() {
+          _frame = bytes;
+          _frameTurns = ((event['rotation'] as num?)?.toInt() ?? 90) ~/ 90;
+        });
+      }
+    } else if (type == 'depthSource' && current) {
+      setState(() => _depthSource = event['source'] as String? ?? '');
+    } else if (type == 'hazard' && _walking && current) {
+      _hazardAt = DateTime.now().millisecondsSinceEpoch;
+      unawaited(_say(event['text'] as String? ?? ''));
+    } else if (type == 'walk' && _walking && current) {
+      _onWalk(event);
+    } else if (type == 'gemmaDownload') {
+      final state = event['state'];
+      _gemma.value = GemmaDownload(
+          received: (event['received'] as num?)?.toInt() ?? 0,
+          total: (event['total'] as num?)?.toInt() ?? 0,
+          ready: state == 'done',
+          running: state == 'running',
+          message: event['message'] as String? ?? '');
+      if (state == 'done') {
+        unawaited(_refresh());
+        unawaited(_say('Gemma 4 selesai diunduh. IRIS siap memandu.'));
+      } else if (state == 'error') {
+        unawaited(_say(event['message'] as String? ?? 'Unduhan Gemma gagal.'));
+      }
+    }
+  }
+
+  void _onWalk(Map<Object?, Object?> event) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final text = event['text'] as String? ?? '';
+    final level = (event['level'] as num?)?.toInt() ?? 0;
+    setState(() {
+      _sectors = (event['sectors'] as List? ?? [])
+          .map((value) => (value as num).toDouble())
+          .toList();
+      _depthSource = event['source'] as String? ?? _depthSource;
+    });
+    if (_phase != Phase.idle) return;
+    // Let a Gemma hazard warning finish unless the path cue says stop.
+    if (now - _hazardAt < 4000 && level < 2) return;
+    if (_cues.accept(text, level, now)) {
+      unawaited(_say(text));
       return;
     }
-    if (event['type'] == 'objects' &&
-        _scanning &&
-        !_busy &&
-        !_listening &&
-        event['generation'] == _generation) {
-      final items = (event['items'] as List? ?? [])
-          .map((item) =>
-              Observation.fromMap(Map<Object?, Object?>.from(item as Map)))
-          .toList();
-      final text = narrateObjects(items);
-      final now = DateTime.now().millisecondsSinceEpoch;
-      if (_gate.accept(text, (event['capturedAt'] as num?)?.toInt() ?? 0, now))
-        unawaited(_say(text));
+    // Quiet moment: name a landmark not announced in the last 20 seconds.
+    if (level == 0) {
+      for (final mark in (event['landmarks'] as List? ?? []).cast<String>()) {
+        final key = mark.split(',').first;
+        if (now - (_landmarks[key] ?? -100000) > 20000) {
+          _landmarks[key] = now;
+          unawaited(_say(mark));
+          return;
+        }
+      }
     }
   }
 
@@ -140,211 +219,133 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) unawaited(_refresh());
   }
 
-  Future<bool> _ensureCamera() async {
-    final allowed = await _native.call<bool>('requestCamera') ?? false;
-    if (mounted) setState(() => _cameraAllowed = allowed);
-    if (!allowed)
-      await _say(
-          'Izin kamera diperlukan. Aktifkan melalui pengaturan aplikasi.');
-    return allowed;
-  }
-
   Future<void> _stop() async {
     _generation++;
-    if (mounted)
+    _cues.reset();
+    _landmarks.clear();
+    if (mounted) {
       setState(() {
-        _scanning = false;
-        _listening = false;
-        _busy = false;
+        _phase = Phase.idle;
+        _walking = false;
+        _frame = null;
       });
+    }
     try {
       await _native.call<void>('stop', {'generation': _generation});
     } on PlatformException catch (_) {}
   }
 
-  Future<void> _select(ScanMode mode) async {
-    await _stop();
-    if (!mounted) return;
-    setState(() => _mode = mode);
-    await _say(switch (mode) {
-      ScanMode.objects =>
-        'Mode objek. Tekan Mulai pindai untuk mengenali lingkungan.',
-      ScanMode.text =>
-        'Mode tulisan. Arahkan kamera ke tulisan lalu tekan Baca tulisan.',
-      ScanMode.family =>
-        'Mode keluarga. Arahkan kamera ke wajah lalu tekan Kenali wajah.',
-    });
+  Future<bool> _permissions() async {
+    final camera = await _native.call<bool>('requestCamera') ?? false;
+    if (mounted) setState(() => _cameraAllowed = camera);
+    if (!camera) {
+      await _say('Izin kamera diperlukan. Minta pendamping mengaktifkannya.');
+      return false;
+    }
+    if (await _native.call<bool>('requestMicrophone') != true) {
+      await _say('Izin mikrofon diperlukan. Minta pendamping mengaktifkannya.');
+      return false;
+    }
+    return true;
   }
 
-  Future<void> _run(Future<String?> Function() task) async {
-    if (_busy || _listening) return;
+  Future<void> _startWalk() async {
+    await _stop();
+    if (!await _permissions()) return;
+    _cues.reset();
+    try {
+      await _native.call<void>('startWalk', {'generation': _generation});
+      if (!mounted) return;
+      setState(() => _walking = true);
+      await _say('Pemandu jalan aktif. Tahan HP di depan dada dan gerakkan perlahan.');
+    } on PlatformException catch (error) {
+      await _say(error.message ?? 'Pemandu jalan belum dapat dimulai.');
+    }
+  }
+
+  /// Listen (until silence, or until the hold-to-talk button is released), then route.
+  Future<void> _talk() async {
+    final resumeWalk = _walking;
     await _stop();
     final generation = _generation;
-    if (mounted) setState(() => _busy = true);
     try {
-      if (!await _ensureCamera()) return;
+      if (!await _permissions() || generation != _generation) return;
+      setState(() {
+        _phase = Phase.listening;
+        _heard = '';
+        _message = 'Mendengarkan…';
+      });
+      final heard = (await _native.call<String>('listen') ?? '').trim();
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _heard = heard;
+        _phase = Phase.working;
+      });
+      if (heard.isEmpty) {
+        setState(() => _phase = Phase.idle);
+        await _say('Belum terdengar. Tahan tombol lalu bicara lagi.');
+        return;
+      }
+      await _route(heard, generation, resumeWalk);
+    } on PlatformException catch (error) {
+      if (mounted && generation == _generation) {
+        setState(() => _phase = Phase.idle);
+        await _say(error.message ?? 'Belum dapat diproses. Silakan coba lagi.');
+      }
+    }
+  }
+
+  Future<void> _route(String heard, int generation, bool resumeWalk) async {
+    Future<void> answer(Future<String?> Function() task) async {
       final text = await task();
-      if (mounted && generation == _generation && text != null)
-        await _say(text);
-    } on PlatformException catch (error) {
-      if (mounted && generation == _generation)
-        await _say(error.message ?? 'Pemrosesan gagal. Silakan coba lagi.');
-    } finally {
-      if (mounted && generation == _generation) setState(() => _busy = false);
+      if (!mounted || generation != _generation) return;
+      setState(() => _phase = Phase.idle);
+      if (text != null && text.isNotEmpty) await _say(text);
+      unawaited(_refresh());
     }
-  }
 
-  Future<void> _primary() async {
-    if (_scanning) {
-      await _stop();
-      return;
-    }
-    if (_mode == ScanMode.objects) {
-      try {
-        if (!await _ensureCamera()) return;
-        _gate.reset();
-        await _native.call<void>('startScan', {'generation': ++_generation});
-        if (mounted)
-          setState(() {
-            _scanning = true;
-            _message = 'Pemindaian aktif. Gerakkan kamera perlahan.';
-          });
-      } on PlatformException catch (error) {
-        await _say(error.message ?? 'Kamera belum siap.');
-      }
-    } else {
-      await _run(() => _native.call<String>(
-          _mode == ScanMode.text ? 'readText' : 'recognizeFamily'));
-    }
-  }
-
-  Future<void> _distance() => _run(() async {
-        final response = await _native.call<Map>('measureDistance');
-        final items = (response?['items'] as List? ?? [])
-            .map((item) =>
-                Observation.fromMap(Map<Object?, Object?>.from(item as Map)))
-            .toList();
-        return narrateObjects(items, withDistance: true);
-      });
-
-  Future<void> _rupiah() => _run(() async {
-        _show('Arahkan satu lembar rupiah ke kamera. Membaca tulisan nominal…');
-        return narrateRupiah(await _native.call<String>('readText') ?? '');
-      });
-
-  Future<void> _describe() async {
-    if (!_online) {
-      await _say(
-          'Mode offline aktif. Aktifkan mode online di pengaturan untuk mengirim foto ke GPT.');
-      return;
-    }
-    await _run(
-        () => _native.call<String>('describePhoto', {'online': _online}));
-  }
-
-  Future<void> _listen() async {
-    if (_busy || _listening) return;
-    await _stop();
-    try {
-      if (await _native.call<bool>('requestMicrophone') != true) {
-        await _say('Izin mikrofon diperlukan untuk perintah suara.');
+    switch (parseRequest(heard)) {
+      case Request.stop:
+        await _stop();
+        await _say('Berhenti.');
+      case Request.repeat:
+        setState(() => _phase = Phase.idle);
+        await _say(_lastNarration.isEmpty
+            ? 'Belum ada jawaban untuk diulangi.'
+            : _lastNarration);
+      case Request.help:
+        setState(() => _phase = Phase.idle);
+        await _say(usageGuide);
+      case Request.walk:
+        setState(() => _phase = Phase.idle);
+        await _startWalk();
         return;
-      }
-    } on PlatformException catch (error) {
-      await _say(error.message ?? 'Mikrofon belum tersedia.');
-      return;
+      case Request.seat:
+        await answer(() => _native.call<String>('findSeats'));
+      case Request.text:
+        await answer(() => _native.call<String>('readText'));
+      case Request.rupiah:
+        await answer(() async =>
+            narrateRupiah(await _native.call<String>('readText') ?? ''));
+      case Request.family:
+        await answer(() => _native.call<String>('recognizeFamily'));
+      case Request.describe when _online:
+        await answer(() =>
+            _native.call<String>('describePhoto', {'online': _online}));
+      case Request.describe:
+      case Request.guide:
+        if (_status['gemmaReady'] != true) {
+          setState(() => _phase = Phase.idle);
+          await _say('Pemandu belum siap karena Gemma 4 belum diunduh. '
+              'Minta pendamping membuka Pengaturan lalu memilih Unduh Gemma 4.');
+          return;
+        }
+        await answer(
+            () => _native.call<String>('guide', {'question': heard}));
     }
-    final generation = _generation;
-    if (mounted)
-      setState(() {
-        _listening = true;
-        _message = 'Menyiapkan mikrofon dan model suara…';
-      });
-    try {
-      final text = await _native.call<String>('listen') ?? '';
-      if (!mounted || generation != _generation) return;
-      setState(() => _listening = false);
-      switch (parseCommand(text)) {
-        case VoiceCommand.objects:
-          await _select(ScanMode.objects);
-          await _primary();
-        case VoiceCommand.text:
-          await _select(ScanMode.text);
-          await _primary();
-        case VoiceCommand.family:
-          await _select(ScanMode.family);
-          await _primary();
-        case VoiceCommand.describe:
-          await _describe();
-        case VoiceCommand.distance:
-          await _distance();
-        case VoiceCommand.rupiah:
-          await _rupiah();
-        case VoiceCommand.repeat:
-          await _say(_lastNarration.isEmpty
-              ? 'Belum ada hasil untuk diulangi.'
-              : _lastNarration);
-        case VoiceCommand.stop:
-          await _stop();
-        case VoiceCommand.indoor:
-        case VoiceCommand.outdoor:
-          await _say(
-              'Pengukuran jarak memakai model yang sama untuk dalam dan luar ruangan.');
-        case VoiceCommand.unknown:
-          await _say(
-              'Perintah belum dikenali. Coba: pindai, tulisan, keluarga, jarak, atau jelaskan foto.');
-      }
-    } on PlatformException catch (error) {
-      if (generation == _generation)
-        await _say(error.message ?? 'Perintah suara belum tersedia.');
-    } finally {
-      if (mounted && generation == _generation)
-        setState(() => _listening = false);
-    }
-  }
-
-  Future<void> _askQwen() async {
-    if (_busy || _listening) return;
-    await _stop();
-    final generation = _generation;
-    if (!mounted) return;
-    setState(() => _listening = true);
-    try {
-      final allowed = await _native.call<bool>('requestMicrophone');
-      if (!mounted || generation != _generation) return;
-      if (allowed != true) {
-        setState(() => _listening = false);
-        await _say('Izin mikrofon diperlukan untuk bertanya kepada Qwen.');
-        return;
-      }
-    } on PlatformException catch (error) {
-      if (!mounted || generation != _generation) return;
-      setState(() => _listening = false);
-      await _say(error.message ?? 'Mikrofon belum tersedia.');
-      return;
-    }
-    if (mounted) {
-      setState(() {
-        _listening = true;
-        _message = 'Ucapkan pertanyaan setelah mikrofon siap.';
-      });
-    }
-    try {
-      final answer =
-          await _native.call<String>('askQwen', {'thinking': _qwenThinking});
-      if (mounted && generation == _generation && answer != null) {
-        setState(() => _listening = false);
-        await _say(answer);
-      }
-    } on PlatformException catch (error) {
-      if (mounted && generation == _generation) {
-        await _say(error.message ?? 'Qwen lokal belum dapat menjawab.');
-      }
-    } finally {
-      if (mounted && generation == _generation) {
-        setState(() => _listening = false);
-      }
-    }
+    // A question asked while walking should not end the walk.
+    if (resumeWalk && mounted && generation == _generation && !_walking)
+      await _startWalk();
   }
 
   Future<void> _settings() async {
@@ -352,263 +353,218 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     await _refresh();
     if (!mounted) return;
     final enabled = await Navigator.of(context).push<bool>(MaterialPageRoute(
-        builder: (_) =>
-            SettingsPage(native: _native, status: _status, online: _online)));
+        builder: (_) => SettingsPage(
+            native: _native,
+            status: _status,
+            online: _online,
+            gemma: _gemma)));
     if (mounted && enabled != null) setState(() => _online = enabled);
     await _refresh();
-  }
-
-  Future<void> _family() async {
-    await _stop();
-    if (!mounted) return;
-    await Navigator.of(context).push<void>(
-        MaterialPageRoute(builder: (_) => FamilyPage(native: _native)));
-  }
-
-  Future<void> _help() async {
-    await _stop();
-    if (!mounted) return;
-    await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-              title: const Text('Panduan penggunaan'),
-              scrollable: true,
-              content: const Text(usageGuide),
-              actions: [
-                TextButton(
-                    onPressed: () async {
-                      try {
-                        await _native.speak(usageGuide);
-                      } on PlatformException catch (_) {
-                        // The complete guide remains readable with TalkBack.
-                      }
-                    },
-                    child: const Text('Bacakan panduan')),
-                FilledButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('Tutup panduan')),
-              ],
-            ));
-    await _stop();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_subscription?.cancel());
+    _gemma.dispose();
     super.dispose();
+  }
+
+  String _sectorLine() {
+    if (_sectors.length != 5) return 'jalur: belum diukur';
+    String m(double v) => '${v.toStringAsFixed(1).replaceAll('.', ',')}m';
+    final left = _sectors[0] > _sectors[1] ? _sectors[0] : _sectors[1];
+    final right = _sectors[3] > _sectors[4] ? _sectors[3] : _sectors[4];
+    final state = _sectors[2] < .9
+        ? 'berhenti'
+        : _sectors[2] < 1.6
+            ? 'pelan'
+            : 'lega';
+    return '$state || jalur: kiri ${m(left)} · tengah ${m(_sectors[2])} · kanan ${m(right)}';
   }
 
   @override
   Widget build(BuildContext context) {
-    final primary = _scanning
-        ? 'Hentikan pindai'
-        : switch (_mode) {
-            ScanMode.objects => 'Mulai pindai',
-            ScanMode.text => 'Baca tulisan',
-            ScanMode.family => 'Kenali wajah'
-          };
+    const mono = TextStyle(
+        fontFamily: 'monospace', fontSize: 13, height: 1.45, color: _mint);
+    final backend = _status['gemmaBackend'] as String?;
+    final gemmaReady = _status['gemmaReady'] == true;
+    final talking = _phase != Phase.idle;
     return Scaffold(
-      appBar: AppBar(
-          title:
-              const Text('IRIS', style: TextStyle(fontWeight: FontWeight.w800)),
-          actions: [
-            IconButton(
-                tooltip: 'Panduan penggunaan',
-                onPressed: _help,
-                icon: const Icon(Icons.help_outline)),
-            IconButton(
-                tooltip: 'Pengaturan dan kesiapan model',
-                onPressed: _settings,
-                icon: const Icon(Icons.tune_rounded))
-          ]),
-      body: SafeArea(
-          child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
-              children: [
-            Row(children: [
-              Icon(_online ? Icons.cloud_outlined : Icons.shield_outlined,
-                  size: 18, color: const Color(0xff80efce)),
-              const SizedBox(width: 8),
-              Expanded(
-                  child: Text(
-                      _online
-                          ? 'ONLINE · FOTO ATAS PERMINTAAN'
-                          : 'OFFLINE · DIPROSES DI PERANGKAT',
-                      style: const TextStyle(
-                          fontSize: 11,
-                          letterSpacing: 1.4,
-                          fontWeight: FontWeight.bold)))
-            ]),
-            const SizedBox(height: 20),
-            const Text('Kenali sekitar.\nDengarkan hasilnya.',
-                style: TextStyle(
-                    fontSize: 30, height: 1.15, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 8),
-            const Text('Arahkan kamera, pilih yang ingin Anda kenali.',
-                style: TextStyle(color: Color(0xffb5c8d0), fontSize: 16)),
-            const SizedBox(height: 22),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final mode in ScanMode.values)
-                ChoiceChip(
-                    showCheckmark: false,
-                    selected: _mode == mode,
-                    padding: const EdgeInsets.all(12),
-                    avatar: Icon(
-                        switch (mode) {
-                          ScanMode.objects => Icons.center_focus_strong,
-                          ScanMode.text => Icons.text_fields,
-                          ScanMode.family => Icons.people_outline
-                        },
-                        size: 20),
-                    label: Text(switch (mode) {
-                      ScanMode.objects => 'Objek',
-                      ScanMode.text => 'Tulisan',
-                      ScanMode.family => 'Keluarga'
-                    }),
-                    onSelected: (_) => _select(mode)),
-            ]),
-            const SizedBox(height: 16),
-            ClipRRect(
-                borderRadius: BorderRadius.circular(22),
-                child: SizedBox(
-                    height: 230,
-                    child: Stack(fit: StackFit.expand, children: [
-                      if (_cameraAllowed)
-                        const AndroidView(viewType: 'id.sahabatnetra/camera')
-                      else
-                        Container(
-                            color: const Color(0xff172930),
-                            child: Center(
-                                child: TextButton.icon(
-                                    onPressed: () async {
-                                      try {
-                                        await _ensureCamera();
-                                      } on PlatformException catch (e) {
-                                        _show(e.message ??
-                                            'Kamera tidak tersedia.');
-                                      }
-                                    },
-                                    icon: const Icon(Icons.camera_alt_outlined),
-                                    label: const Text('Aktifkan kamera')))),
-                      const IgnorePointer(
-                          child: Center(
-                              child: Icon(Icons.crop_free_rounded,
-                                  size: 100, color: Colors.white70))),
-                      Positioned(
-                          left: 14,
-                          bottom: 14,
+      backgroundColor: Colors.black,
+      body: Stack(fit: StackFit.expand, children: [
+        // Camera: CameraX preview, or ARCore frames while walking (ARCore owns the camera then).
+        ExcludeSemantics(
+          child: GestureDetector(
+            key: const Key('talk-surface'),
+            behavior: HitTestBehavior.opaque,
+            // While walking, a thumb resting on the screen must not end guidance: only the blue
+            // button, the Jalan pill and the spoken "berhenti" control it then.
+            onTap: _walking ? null : _talk,
+            onLongPress: _walking
+                ? null
+                : () async {
+                    await _stop();
+                    await _say('Berhenti.');
+                  },
+            child: _walking && _frame != null
+                ? FittedBox(
+                    fit: BoxFit.cover,
+                    clipBehavior: Clip.hardEdge,
+                    child: SizedBox(
+                      width: _frameTurns.isOdd ? 480 : 640,
+                      height: _frameTurns.isOdd ? 640 : 480,
+                      child: RotatedBox(
+                          quarterTurns: _frameTurns,
+                          child: Image.memory(_frame!,
+                              gaplessPlayback: true, fit: BoxFit.fill)),
+                    ),
+                  )
+                : _cameraAllowed
+                    ? const AndroidView(viewType: 'id.sahabatnetra/camera')
+                    : const ColoredBox(color: _ink),
+          ),
+        ),
+        // Status panel, as in Vision Assist: legend, path sectors, last cue, engine states.
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          child: Container(
+            color: Colors.black.withValues(alpha: .62),
+            padding: EdgeInsets.fromLTRB(
+                16, MediaQuery.paddingOf(context).top + 8, 16, 14),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    const Expanded(
+                      child: ExcludeSemantics(
+                        child: Text('IRIS — pemandu suara',
+                            style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 13,
+                                color: Colors.white70)),
+                      ),
+                    ),
+                    IconButton(
+                        tooltip: 'Pengaturan untuk pendamping',
+                        onPressed: _settings,
+                        icon: const Icon(Icons.tune_rounded, color: Colors.white70)),
+                    Semantics(
+                      button: true,
+                      toggled: _walking,
+                      label: _walking ? 'Pemandu jalan aktif. Ketuk untuk mematikan.' : 'Pemandu jalan mati. Ketuk untuk menyalakan.',
+                      child: ExcludeSemantics(
+                        child: GestureDetector(
+                          key: const Key('walk-toggle'),
+                          onTap: () async {
+                            if (_walking) {
+                              await _stop();
+                              await _say('Pemandu jalan dimatikan.');
+                            } else {
+                              await _startWalk();
+                            }
+                          },
                           child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 8),
-                              decoration: BoxDecoration(
-                                  color: Colors.black87,
-                                  borderRadius: BorderRadius.circular(10)),
-                              child: Text(_scanning
-                                  ? '● Pemindaian aktif'
-                                  : 'Kamera belakang'))),
-                    ]))),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-                onPressed: _busy || _listening ? null : _primary,
-                icon: Icon(
-                    _scanning ? Icons.pause_rounded : Icons.play_arrow_rounded),
-                label: Text(primary)),
-            const SizedBox(height: 12),
-            Wrap(spacing: 10, runSpacing: 10, children: [
-              OutlinedButton.icon(
-                  onPressed: _busy || _listening ? null : _distance,
-                  icon: const Icon(Icons.straighten),
-                  label: const Text('Ukur jarak')),
-              OutlinedButton.icon(
-                  onPressed: _busy || _listening ? null : _listen,
-                  icon: const Icon(Icons.mic_none),
-                  label: const Text('Perintah')),
-              OutlinedButton.icon(
-                  onPressed: _busy || _listening ? null : _rupiah,
-                  icon: const Icon(Icons.payments_outlined),
-                  label: const Text('Baca rupiah')),
-            ]),
-            const SizedBox(height: 18),
-            Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                    color: const Color(0xff172930),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: const Color(0xff2b454e))),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(children: [
-                        const Icon(Icons.graphic_eq, color: Color(0xff80efce)),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                            child: Text('HASIL PEMBACAAN',
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            decoration: BoxDecoration(
+                                color: _walking ? _green : Colors.white24,
+                                borderRadius: BorderRadius.circular(20)),
+                            child: Text(_walking ? 'Jalan ON' : 'Jalan OFF',
                                 style: TextStyle(
-                                    fontSize: 12,
-                                    letterSpacing: 1.3,
-                                    fontWeight: FontWeight.bold))),
-                        if (_busy || _listening)
-                          const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2))
-                      ]),
-                      const SizedBox(height: 14),
-                      Semantics(
-                          liveRegion: _announceMessage,
-                          child: Text(_message,
-                              style:
-                                  const TextStyle(fontSize: 20, height: 1.45))),
-                      const SizedBox(height: 12),
-                      Wrap(spacing: 12, children: [
-                        TextButton.icon(
-                            onPressed: _busy || _listening
-                                ? null
-                                : () => _say(_lastNarration.isEmpty
-                                    ? 'Belum ada hasil.'
-                                    : _lastNarration),
-                            icon: const Icon(Icons.replay),
-                            label: const Text('Ulangi')),
-                        TextButton.icon(
-                            onPressed: _stop,
-                            icon: const Icon(Icons.stop_circle_outlined),
-                            label: const Text('Berhenti'))
-                      ]),
-                    ])),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-                onPressed: _busy || _listening ? null : _describe,
-                icon: const Icon(Icons.auto_awesome_outlined),
-                label: const Text('Jelaskan foto dengan GPT')),
-            const SizedBox(height: 12),
-            Semantics(
-                container: true,
-                label: 'Mode berpikir Qwen lokal',
-                child: SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Thinking Qwen'),
-                    subtitle: Text(_qwenThinking
-                        ? 'Aktif: jawaban lebih dipikirkan dan lebih lama'
-                        : 'Nonaktif: jawaban langsung dan singkat'),
-                    value: _qwenThinking,
-                    onChanged: _busy || _listening
-                        ? null
-                        : (value) => setState(() => _qwenThinking = value))),
-            FilledButton.icon(
-                onPressed: _busy || _listening ? null : _askQwen,
-                icon: const Icon(Icons.psychology_alt_outlined),
-                label: const Text('Tanya Qwen dengan suara')),
-            const SizedBox(height: 8),
-            TextButton.icon(
-                onPressed: _family,
-                icon: const Icon(Icons.person_add_alt),
-                label: const Text('Kelola wajah keluarga')),
-            const SizedBox(height: 8),
-            const Text(
-                'Jarak adalah estimasi kamera. Hasil penelitian belum menggantikan alat bantu mobilitas.',
-                style: TextStyle(fontSize: 12, color: Color(0xffb5c8d0))),
-          ])),
+                                    color: _walking ? Colors.black : Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 15)),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ]),
+                  ExcludeSemantics(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(_sectorLine(), style: mono),
+                      Text(
+                          _walking
+                              ? 'jalan ON — ${_depthSource.isEmpty ? 'menyiapkan kedalaman' : _depthSource} memindai jalur'
+                              : 'jalan OFF — sebut "pandu saya jalan"',
+                          style: mono.copyWith(color: Colors.white70)),
+                    ]),
+                  ),
+                  const SizedBox(height: 6),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(_message,
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Color(0xffffd23f),
+                            fontSize: 22,
+                            height: 1.3,
+                            fontWeight: FontWeight.w700)),
+                  ),
+                  if (_heard.isNotEmpty)
+                    Text('“$_heard”',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white70, fontSize: 15)),
+                  const SizedBox(height: 4),
+                  ExcludeSemantics(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('LLM backend: ${backend ?? (gemmaReady ? 'dimuat saat ditanya' : '-')}',
+                          style: mono.copyWith(color: _green)),
+                      Text('gemma: ${gemmaReady ? 'siap' : 'belum diunduh'} — ${_phase == Phase.working ? 'berpikir' : 'menunggu'}',
+                          style: mono.copyWith(color: _cyan)),
+                      Text('mic: ${_phase == Phase.listening ? 'mendengarkan' : 'siap'}',
+                          style: mono.copyWith(color: _orange)),
+                    ]),
+                  ),
+                ]),
+          ),
+        ),
+        // Hold to talk.
+        Positioned(
+          left: 24,
+          right: 24,
+          bottom: MediaQuery.paddingOf(context).bottom + 20,
+          child: Semantics(
+            button: true,
+            label: 'Tahan untuk bicara',
+            onTapHint: 'bicara',
+            child: GestureDetector(
+              key: const Key('hold-to-talk'),
+              onTap: _talk,
+              onLongPressStart: (_) {
+                _holding = true;
+                unawaited(_talk());
+              },
+              onLongPressEnd: (_) {
+                if (!_holding) return;
+                _holding = false;
+                unawaited(_native.call<void>('finishListening'));
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                height: 76,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                    color: talking ? const Color(0xff1f4fd1) : _blue,
+                    borderRadius: BorderRadius.circular(38)),
+                child: ExcludeSemantics(
+                  child: Text(
+                      switch (_phase) {
+                        Phase.listening => 'Mendengarkan… lepas untuk kirim',
+                        Phase.working => 'Memproses…',
+                        Phase.idle => 'Tahan untuk bicara',
+                      },
+                      style: const TextStyle(
+                          color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ]),
     );
   }
 }
@@ -618,10 +574,12 @@ class SettingsPage extends StatefulWidget {
       {super.key,
       required this.native,
       required this.status,
-      required this.online});
+      required this.online,
+      required this.gemma});
   final NativeBridge native;
   final Map<Object?, Object?> status;
   final bool online;
+  final ValueNotifier<GemmaDownload> gemma;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -659,11 +617,9 @@ class _SettingsPageState extends State<SettingsPage> {
           const Text('Kesiapan offline',
               style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
           for (final name in {
-            'objects': 'Deteksi objek',
+            'tips': 'Jarak dan arahan jalan (TIPSv2)',
             'face': 'Pengenalan keluarga',
-            'depth': 'Perkiraan jarak (YOLO26n-depth)',
-            'speech': 'Perintah suara',
-            'qwen': 'Qwen3.5-0.8B INT8 lokal'
+            'speech': 'Pengenal suara cadangan (Whisper)'
           }.entries)
             ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -684,6 +640,103 @@ class _SettingsPageState extends State<SettingsPage> {
           OutlinedButton(
               onPressed: () => widget.native.call<void>('ttsSettings'),
               child: const Text('Pengaturan suara Android')),
+          const SizedBox(height: 24),
+          const Text('Gemma 4 lokal',
+              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          const Text(
+              'Gemma 4 E2B melihat foto kamera dan menjelaskan objek beserta arah dan jaraknya. '
+              'Model diunduh sekali (2,6 GB, sebaiknya lewat Wi-Fi), lalu berjalan tanpa internet. '
+              'Perlu HP dengan RAM minimal 6 GB.'),
+          ValueListenableBuilder<GemmaDownload>(
+              valueListenable: widget.gemma,
+              builder: (context, gemma, _) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const SizedBox(height: 12),
+                        Semantics(
+                            liveRegion: true,
+                            child: Text(gemma.describe())),
+                        if (gemma.running || (!gemma.ready && gemma.received > 0))
+                          Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: LinearProgressIndicator(
+                                  value: gemma.fraction,
+                                  semanticsLabel: 'Progres unduhan Gemma')),
+                        const SizedBox(height: 12),
+                        if (gemma.running)
+                          OutlinedButton(
+                              onPressed: () => widget.native
+                                  .call<void>('cancelGemmaDownload'),
+                              child: const Text('Jeda unduhan'))
+                        else if (!gemma.ready)
+                          FilledButton(
+                              onPressed: () async {
+                                try {
+                                  await widget.native.call<void>('downloadGemma');
+                                  widget.gemma.value = GemmaDownload(
+                                      received: gemma.received,
+                                      total: gemma.total,
+                                      running: true);
+                                } on PlatformException catch (e) {
+                                  if (mounted)
+                                    setState(() => _notice =
+                                        e.message ?? 'Unduhan gagal dimulai.');
+                                }
+                              },
+                              child: Text(gemma.received > 0
+                                  ? 'Lanjutkan unduh Gemma 4'
+                                  : 'Unduh Gemma 4 (2,6 GB)'))
+                        else
+                          TextButton(
+                              onPressed: () async {
+                                try {
+                                  await widget.native.call<void>('deleteGemma');
+                                  widget.gemma.value =
+                                      GemmaDownload(total: gemma.total);
+                                } on PlatformException catch (e) {
+                                  if (mounted)
+                                    setState(() => _notice =
+                                        e.message ?? 'Gagal menghapus.');
+                                }
+                              },
+                              child: const Text('Hapus model Gemma dari HP')),
+                      ])),
+          const SizedBox(height: 24),
+          const Text('Kalibrasi jarak',
+              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Text('Berdiri tepat 2 meter dari dinding datar, pegang tablet tegak '
+              'menghadap dinding, lalu tekan tombol. Faktor saat ini: '
+              '${((widget.status['depthScale'] as num?) ?? 1).toStringAsFixed(2)}.'),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+              onPressed: () async {
+                setState(() => _notice = 'Mengukur dinding…');
+                try {
+                  final text = await widget.native
+                      .call<String>('calibrateDepth', {'meters': 2.0});
+                  if (mounted) setState(() => _notice = text ?? 'Kalibrasi selesai.');
+                } on PlatformException catch (e) {
+                  if (mounted)
+                    setState(() => _notice = e.message ?? 'Kalibrasi gagal.');
+                }
+              },
+              icon: const Icon(Icons.straighten),
+              label: const Text('Kalibrasi pada jarak 2 meter')),
+          const SizedBox(height: 24),
+          const Text('Wajah keluarga',
+              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          const Text(
+              'Daftarkan wajah agar IRIS dapat menjawab ketika pengguna bertanya siapa ini.'),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                      builder: (_) => FamilyPage(native: widget.native))),
+              icon: const Icon(Icons.person_add_alt),
+              label: const Text('Kelola wajah keluarga')),
           const SizedBox(height: 24),
           const Text('Penjelasan GPT',
               style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
@@ -880,4 +933,27 @@ class _FamilyPageState extends State<FamilyPage> {
                     }
                   })),
       ]));
+}
+
+/// Download state of the on-demand Gemma 4 model.
+class GemmaDownload {
+  const GemmaDownload(
+      {this.received = 0,
+      this.total = 0,
+      this.ready = false,
+      this.running = false,
+      this.message = ''});
+  final int received, total;
+  final bool ready, running;
+  final String message;
+  double? get fraction => total > 0 ? received / total : null;
+  String describe() {
+    if (ready) return 'Gemma 4 siap dipakai tanpa internet.';
+    final percent = total > 0 ? (received * 100 ~/ total) : 0;
+    final mb = received ~/ 1000000, totalMb = total ~/ 1000000;
+    if (running) return 'Mengunduh Gemma 4: $percent% ($mb dari $totalMb MB).';
+    if (message.isNotEmpty) return message;
+    if (received > 0) return 'Unduhan dijeda di $percent%.';
+    return 'Gemma 4 belum diunduh.';
+  }
 }

@@ -29,11 +29,15 @@ object ObjectDecoder {
         val candidates = ArrayList<Box>()
         val scores = FloatArray(ANCHORS) { MIN_SCORE }
         val classes = IntArray(ANCHORS) { -1 }
-        // Traverse each contiguous score row to avoid strided reads on the phone CPU.
+        // Copy each contiguous score row in bulk (one memcpy) instead of 5M bounds-checked
+        // FloatBuffer.get(index) calls; duplicate() keeps the caller's buffer position intact.
+        val rows = output.duplicate()
+        val row = FloatArray(ANCHORS)
         for (category in 0 until CLASSES) {
-            val offset = (category + 4) * ANCHORS
+            rows.position((category + 4) * ANCHORS)
+            rows.get(row)
             for (anchor in 0 until ANCHORS) {
-                val value = output.get(offset + anchor)
+                val value = row[anchor]
                 if (value.isFinite() && value <= 1f && value >= scores[anchor]) {
                     scores[anchor] = value
                     classes[anchor] = category

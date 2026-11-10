@@ -69,6 +69,7 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.17.0")
+    implementation("com.google.ar:core:1.57.0")
     testImplementation("junit:junit:4.13.2")
 }
 
@@ -80,7 +81,7 @@ val verifyModelAssets by tasks.registering {
         check(manifestFile.isFile) { "Run scripts/prepare_models.py before building the complete APK." }
         @Suppress("UNCHECKED_CAST")
         val manifest = groovy.json.JsonSlurper().parse(manifestFile) as Map<String, Map<String, Any>>
-        for (id in listOf("objects", "objectLabels", "face", "speech", "depth", "qwen")) {
+        for (id in listOf("objects", "objectLabels", "face", "speech", "tips")) {
             val entry = checkNotNull(manifest[id]) { "Missing model manifest entry: $id" }
             val modelFile = modelDirectory.resolve(entry["file"] as String)
             check(modelFile.isFile) { "Missing model asset: $id" }

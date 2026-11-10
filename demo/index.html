@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo IRIS</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Demo IRIS</h1>
+  <p>YOLO, ukur jarak, suara, dan perbandingan Gemma 4 E2B dengan Qwen3.5-0.8B. Semua diproses di perangkat ini; setelah model terunduh, foto tidak dikirim ke mana pun. <a href="spasial.html">Demo spasial: Depth Anything V2 + Gemma</a></p>
+  <p id="gpu-status" class="status" role="status"></p>
+</header>
+
+<main>
+  <section aria-labelledby="h-input">
+    <h2 id="h-input">1. Pilih gambar</h2>
+    <div class="row">
+      <label class="button">Unggah gambar<input id="file" type="file" accept="image/*" hidden></label>
+      <button id="camera-toggle" type="button">Buka kamera</button>
+      <button id="camera-shot" type="button" hidden>Ambil foto</button>
+      <button type="button" data-sample="samples/bus.jpg">Contoh: jalan</button>
+      <button type="button" data-sample="samples/zidane.jpg">Contoh: orang</button>
+      <button type="button" data-sample="samples/label_obat.jpg">Contoh: label obat</button>
+    </div>
+    <video id="video" playsinline muted hidden></video>
+    <canvas id="canvas" width="640" height="360" aria-label="Gambar dengan kotak deteksi"></canvas>
+  </section>
+
+  <section aria-labelledby="h-vision">
+    <h2 id="h-vision">2. YOLO dan jarak</h2>
+    <p id="vision-status" class="status" role="status">Belum ada gambar.</p>
+    <details>
+      <summary>Parameter kamera (di HP terisi otomatis dari sensor)</summary>
+      <div class="grid-3">
+        <label>Tinggi kamera: <output id="height-out"></output> m<input id="cam-height" type="range" min="0.5" max="2" step="0.05" value="1.3"></label>
+        <label>Kemiringan ke bawah: <output id="pitch-out"></output>°<input id="cam-pitch" type="range" min="-10" max="50" step="1" value="10"></label>
+        <label>FOV sisi panjang: <output id="fov-out"></output>°<input id="cam-fov" type="range" min="40" max="100" step="1" value="69"></label>
+      </div>
+      <p class="hint">Sebuah foto unggahan tidak menyimpan tinggi dan kemiringan kamera, jadi jalur lantai dan skala lantai di sini hanya sebenar nilai yang kamu isi.</p>
+    </details>
+    <div class="table-wrap"><table id="objects"><thead><tr><th>Objek</th><th>Posisi</th><th>Pinhole</th><th>Lantai</th><th>Depth</th><th>Gabungan</th><th>Dibacakan</th></tr></thead><tbody></tbody></table></div>
+    <div class="row"><button id="speak-objects" type="button">Bacakan hasil YOLO</button></div>
+  </section>
+
+  <section aria-labelledby="h-llm">
+    <h2 id="h-llm">3. Tanya model lokal</h2>
+    <label for="prompt">Pertanyaan</label>
+    <textarea id="prompt" rows="2"></textarea>
+    <div class="row">
+      <button type="button" data-prompt="Jelaskan isi foto ini dalam dua kalimat pendek Bahasa Indonesia untuk pengguna tunanetra. Sebutkan objek utama dan posisinya.">Jelaskan foto</button>
+      <button type="button" data-prompt="Bacakan semua tulisan yang terlihat di foto ini persis seperti tertulis. Jangan menambahkan apa pun.">Baca tulisan</button>
+      <button type="button" data-prompt="Saya tunanetra. Apakah ada halangan di depan saya? Jawab singkat dalam Bahasa Indonesia. Jika tidak yakin, katakan tidak yakin.">Ada halangan?</button>
+    </div>
+    <label class="check"><input id="use-yolo" type="checkbox"> Sertakan hasil YOLO sebagai konteks</label>
+    <div class="row">
+      <button id="run-gemma" type="button">Tanya Gemma</button>
+      <button id="run-qwen" type="button">Tanya Qwen</button>
+      <button id="run-both" type="button" class="primary">Bandingkan keduanya</button>
+      <button id="stop" type="button">Berhenti</button>
+    </div>
+    <div class="grid-2">
+      <article id="card-gemma" class="card">
+        <h3>Gemma 4 E2B</h3>
+        <progress hidden max="100"></progress>
+        <p class="answer" aria-live="polite"></p>
+        <dl class="metrics"></dl>
+        <button type="button" class="speak" hidden>Bacakan jawaban</button>
+      </article>
+      <article id="card-qwen" class="card">
+        <h3>Qwen3.5-0.8B</h3>
+        <progress hidden max="100"></progress>
+        <p class="answer" aria-live="polite"></p>
+        <dl class="metrics"></dl>
+        <button type="button" class="speak" hidden>Bacakan jawaban</button>
+      </article>
+    </div>
+    <p class="hint">Unduhan pertama: Gemma ±3,4 GB, Qwen ±650 MB. Setelah itu dimuat dari cache browser.</p>
+  </section>
+
+  <section aria-labelledby="h-voice">
+    <h2 id="h-voice">4. Perintah suara</h2>
+    <p>Tekan, bicara, lalu tekan lagi. Kata kunci sama dengan aplikasi: <em>pindai, jarak, tulisan, jelaskan, ulangi, berhenti</em>. Kalimat lain diteruskan sebagai pertanyaan ke Gemma.</p>
+    <div class="row"><button id="mic" type="button" class="primary" aria-pressed="false">Mulai bicara</button></div>
+    <p id="voice-status" class="status" role="status"></p>
+  </section>
+
+  <section aria-labelledby="h-compare">
+    <h2 id="h-compare">5. Fakta model</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>Gemma 4 E2B</th><th>Qwen3.5-0.8B</th></tr></thead>
+      <tbody>
+        <tr><th>Unduhan di demo ini (ONNX q4f16)</th><td>±3,4 GB</td><td>±650 MB</td></tr>
+        <tr><th>Berkas untuk HP (LiteRT-LM)</th><td>2,59 GB CPU; 2,01 GB GPU</td><td>1,16 GB (repack IRIS, INT8)</td></tr>
+        <tr><th>Input</th><td>Teks, gambar, audio</td><td>Teks, gambar (aplikasi IRIS baru mengirim teks)</td></tr>
+        <tr><th>Lisensi</th><td>Apache-2.0</td><td>Apache-2.0</td></tr>
+      </tbody>
+    </table></div>
+    <div class="row"><button id="benchmark" type="button">Jalankan benchmark 3 gambar × 3 pertanyaan</button><button id="export" type="button" hidden>Unduh hasil JSON</button></div>
+    <p id="bench-status" class="status" role="status"></p>
+    <div class="table-wrap"><table id="bench-table" hidden><thead><tr><th>Gambar</th><th>Pertanyaan</th><th>Model</th><th>Jawaban</th><th>Token/dtk</th><th>Waktu total</th></tr></thead><tbody></tbody></table></div>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

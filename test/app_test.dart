@@ -8,52 +8,119 @@ import 'package:sahabat_netra/native_bridge.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final calls = <MethodCall>[];
-  Completer<String>? listening;
-  Completer<String>? qwenAnswer;
-  bool speechFails = false;
+  String heard = '';
+  Completer<String>? guideAnswer;
+  bool gemmaReady = true;
   setUp(() {
     calls.clear();
-    listening = null;
-    qwenAnswer = null;
-    speechFails = false;
+    heard = '';
+    guideAnswer = null;
+    gemmaReady = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(NativeBridge.channel, (call) async {
       calls.add(call);
-      if (call.method == 'requestMicrophone') return true;
-      if (call.method == 'listen') return listening?.future ?? '';
-      if (call.method == 'askQwen')
-        return qwenAnswer?.future ?? 'Jawaban Qwen lokal.';
-      if (call.method == 'speak' && speechFails) {
-        throw PlatformException(code: 'tts', message: 'Suara belum siap.');
+      switch (call.method) {
+        case 'requestMicrophone':
+        case 'requestCamera':
+          return true;
+        case 'listen':
+          return heard;
+        case 'guide':
+          return guideAnswer?.future ??
+              'Ada kursi, 1,8 meter, 25 derajat ke kiri.';
+        case 'readText':
+          return 'OBAT BATUK';
+        case 'findSeats':
+          return 'Ada satu tempat duduk kosong: kursi, 1,8 meter, 20 derajat ke kiri.';
+        case 'status':
+          return {
+            'cameraPermission': false,
+            'ttsReady': true,
+            'gemmaReady': gemmaReady,
+            'gemmaTotal': 2588147712,
+            'models': <String, bool>{'tips': true, 'face': true, 'speech': true}
+          };
+        case 'listFamily':
+          return [];
       }
-      if (call.method == 'status')
-        return {
-          'cameraPermission': false,
-          'ttsReady': true,
-          'models': <String, bool>{'depth': true, 'qwen': true}
-        };
-      if (call.method == 'listFamily') return [];
       return null;
     });
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
             const MethodChannel('id.sahabatnetra/events'), (_) async => null);
   });
-  testWidgets('stopping Qwen suppresses late speech and defaults thinking off',
-      (tester) async {
-    qwenAnswer = Completer<String>();
+
+  String lastSpoken() =>
+      calls.lastWhere((call) => call.method == 'speak').arguments['text'];
+
+  Future<void> talk(WidgetTester tester, String words) async {
+    heard = words;
+    await tester.tap(find.byKey(const Key('talk-surface')));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('greets once and offers a single tap target', (tester) async {
     await tester.pumpWidget(const NetraApp());
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('Tanya Qwen dengan suara'), 300);
-    await tester.tap(find.text('Tanya Qwen dengan suara'));
-    await tester.pump();
-    await tester.pump();
-    expect(calls.lastWhere((c) => c.method == 'askQwen').arguments['thinking'],
-        isFalse);
-    await tester.scrollUntilVisible(find.text('Berhenti'), 300);
-    await tester.tap(find.text('Berhenti'));
+    expect(lastSpoken(), contains('IRIS siap'));
+    expect(find.byKey(const Key('talk-surface')), findsOneWidget);
+    expect(find.text('Tahan untuk bicara'), findsOneWidget);
+    expect(find.text('Jalan OFF'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a question goes to the guide with what was heard',
+      (tester) async {
+    await tester.pumpWidget(const NetraApp());
     await tester.pumpAndSettle();
-    qwenAnswer!.complete('Jawaban terlambat.');
+    await talk(tester, 'di depan saya ada apa');
+    final guide = calls.lastWhere((call) => call.method == 'guide');
+    expect(guide.arguments['question'], 'di depan saya ada apa');
+    expect(lastSpoken(), 'Ada kursi, 1,8 meter, 25 derajat ke kiri.');
+  });
+
+  testWidgets('without Gemma the guide explains how to get ready',
+      (tester) async {
+    gemmaReady = false;
+    await tester.pumpWidget(const NetraApp());
+    await tester.pumpAndSettle();
+    await talk(tester, 'di depan saya ada apa');
+    expect(calls.where((call) => call.method == 'guide'), isEmpty);
+    expect(lastSpoken(), contains('Gemma 4 belum diunduh'));
+  });
+
+  testWidgets('walking request starts guidance mode', (tester) async {
+    await tester.pumpWidget(const NetraApp());
+    await tester.pumpAndSettle();
+    await talk(tester, 'pandu saya jalan');
+    expect(calls.where((call) => call.method == 'startWalk'), hasLength(1));
+    expect(lastSpoken(), contains('Pemandu jalan aktif'));
+    expect(find.text('Jalan ON'), findsOneWidget);
+  });
+
+  testWidgets('reading and money requests use the camera text',
+      (tester) async {
+    await tester.pumpWidget(const NetraApp());
+    await tester.pumpAndSettle();
+    await talk(tester, 'bacakan tulisan ini');
+    expect(lastSpoken(), 'OBAT BATUK');
+    await talk(tester, 'ini uang berapa');
+    expect(lastSpoken(), contains('belum terbaca'));
+  });
+
+  testWidgets('long press stops and a late answer stays silent',
+      (tester) async {
+    guideAnswer = Completer<String>();
+    await tester.pumpWidget(const NetraApp());
+    await tester.pumpAndSettle();
+    heard = 'di depan saya ada apa';
+    await tester.tap(find.byKey(const Key('talk-surface')));
+    await tester.pump();
+    await tester.pump();
+    await tester.longPress(find.byKey(const Key('talk-surface')));
+    await tester.pumpAndSettle();
+    expect(lastSpoken(), 'Berhenti.');
+    guideAnswer!.complete('Jawaban terlambat.');
     await tester.pumpAndSettle();
     expect(
         calls
@@ -62,68 +129,58 @@ void main() {
         isFalse);
   });
 
-  testWidgets('opens offline with accessible actions and no upload',
+  testWidgets('empty seat question uses the detector path', (tester) async {
+    await tester.pumpWidget(const NetraApp());
+    await tester.pumpAndSettle();
+    await talk(tester, 'ada kursi kosong?');
+    expect(calls.where((call) => call.method == 'guide'), isEmpty);
+    expect(lastSpoken(), startsWith('Ada satu tempat duduk kosong'));
+  });
+
+  testWidgets('walk toggle starts and stops guidance', (tester) async {
+    await tester.pumpWidget(const NetraApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('walk-toggle')));
+    await tester.pumpAndSettle();
+    expect(calls.where((call) => call.method == 'startWalk'), hasLength(1));
+    expect(find.text('Jalan ON'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('walk-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('Jalan OFF'), findsOneWidget);
+    expect(lastSpoken(), 'Pemandu jalan dimatikan.');
+  });
+
+  testWidgets('touching the camera area does not stop walking guidance',
       (tester) async {
     await tester.pumpWidget(const NetraApp());
     await tester.pumpAndSettle();
-    expect(find.text('IRIS'), findsOneWidget);
-    expect(find.text('OFFLINE · DIPROSES DI PERANGKAT'), findsOneWidget);
-    expect(find.text('Mulai pindai'), findsOneWidget);
-    expect(calls.any((call) => call.method == 'describePhoto'), isFalse);
-    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const Key('walk-toggle')));
+    await tester.pumpAndSettle();
+    final stops = calls.where((call) => call.method == 'stop').length;
+    await tester.tap(find.byKey(const Key('talk-surface')));
+    await tester.longPress(find.byKey(const Key('talk-surface')));
+    await tester.pumpAndSettle();
+    expect(calls.where((call) => call.method == 'stop').length, stops);
+    expect(find.text('Jalan ON'), findsOneWidget);
   });
-  testWidgets('GPT action is blocked before native image upload when offline',
+
+  testWidgets('holding the talk button finishes listening on release',
       (tester) async {
     await tester.pumpWidget(const NetraApp());
     await tester.pumpAndSettle();
-    final button = find.text('Jelaskan foto dengan GPT');
-    await tester.scrollUntilVisible(button, 400);
-    await tester.tap(button);
+    heard = 'di depan saya ada apa';
+    final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('hold-to-talk'))));
+    await tester.pump(const Duration(milliseconds: 700));
+    await gesture.up();
     await tester.pumpAndSettle();
-    expect(calls.any((call) => call.method == 'describePhoto'), isFalse);
-    expect(calls.where((c) => c.method == 'speak').last.arguments['text'],
-        contains('Mode offline aktif'));
+    expect(calls.any((call) => call.method == 'finishListening'), isTrue);
+    expect(calls.any((call) => call.method == 'guide'), isTrue);
   });
-  testWidgets('settings reports the unified depth model as available',
+
+  testWidgets('narrow phone with large text does not overflow',
       (tester) async {
-    await tester.pumpWidget(const NetraApp());
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Pengaturan dan kesiapan model'));
-    await tester.pumpAndSettle();
-    final tile = find.ancestor(
-        of: find.text('Perkiraan jarak (YOLO26n-depth)'),
-        matching: find.byType(ListTile));
-    expect(tile, findsOneWidget);
-    expect(find.descendant(of: tile, matching: find.text('Model tersedia')),
-        findsOneWidget);
-    expect(find.text('Jarak dalam ruangan'), findsNothing);
-    expect(find.text('Jarak luar ruangan'), findsNothing);
-  });
-  testWidgets('mode change stops previous processing', (tester) async {
-    await tester.pumpWidget(const NetraApp());
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Tulisan'));
-    await tester.pumpAndSettle();
-    expect(find.text('Baca tulisan'), findsOneWidget);
-    expect(calls.any((c) => c.method == 'stop'), isTrue);
-  });
-  testWidgets('Qwen voice button passes thinking switch and speaks its answer',
-      (tester) async {
-    await tester.pumpWidget(const NetraApp());
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('Thinking Qwen'), 300);
-    await tester.tap(find.text('Thinking Qwen'));
-    await tester.pump();
-    await tester.tap(find.text('Tanya Qwen dengan suara'));
-    await tester.pumpAndSettle();
-    final qwen = calls.lastWhere((call) => call.method == 'askQwen');
-    expect(qwen.arguments['thinking'], isTrue);
-    expect(calls.lastWhere((call) => call.method == 'speak').arguments['text'],
-        'Jawaban Qwen lokal.');
-  });
-  testWidgets('phone layout with larger text does not overflow',
-      (tester) async {
-    tester.view.physicalSize = const Size(360, 800);
+    tester.view.physicalSize = const Size(360, 720);
     tester.view.devicePixelRatio = 1;
     tester.platformDispatcher.textScaleFactorTestValue = 1.6;
     addTearDown(tester.view.resetPhysicalSize);
@@ -134,81 +191,14 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('guide stops processing and preserves the last narration',
+  testWidgets('settings lists the depth model and the family page',
       (tester) async {
     await tester.pumpWidget(const NetraApp());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Tulisan'));
+    await tester.tap(find.byTooltip('Pengaturan untuk pendamping'));
     await tester.pumpAndSettle();
-    final previous =
-        calls.lastWhere((c) => c.method == 'speak').arguments['text'];
-    await tester.tap(find.byTooltip('Panduan penggunaan'));
-    await tester.pumpAndSettle();
-    expect(calls.last.method, 'stop');
-    await tester.tap(find.text('Bacakan panduan'));
-    await tester.pumpAndSettle();
-    expect(calls.last.arguments['text'], contains('berhenti otomatis'));
-    await tester.tap(find.text('Tutup panduan'));
-    await tester.pumpAndSettle();
-    expect(calls.last.method, 'stop');
-    await tester.scrollUntilVisible(find.text('Ulangi'), 300);
-    await tester.tap(find.text('Ulangi'));
-    await tester.pumpAndSettle();
-    expect(calls.last.arguments['text'], previous);
-  });
-
-  testWidgets('repeat is disabled during recording and recovers after stop',
-      (tester) async {
-    listening = Completer<String>();
-    await tester.pumpWidget(const NetraApp());
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('Perintah'), 300);
-    await tester.tap(find.text('Perintah'));
-    await tester.pump();
-    await tester.pump();
-    await tester.scrollUntilVisible(find.text('Ulangi'), 200);
-    final repeat = find.widgetWithText(TextButton, 'Ulangi');
-    expect(tester.widget<TextButton>(repeat).onPressed, isNull);
-    await tester.tap(find.text('Berhenti'));
-    await tester.pump();
-    listening!.complete('pindai');
-    await tester.pumpAndSettle();
-    expect(tester.widget<TextButton>(repeat).onPressed, isNotNull);
-    expect(calls.any((c) => c.method == 'startScan'), isFalse);
-  });
-
-  testWidgets('TalkBack announcement is enabled when device speech fails',
-      (tester) async {
-    await tester.pumpWidget(const NetraApp());
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Tulisan'));
-    await tester.pumpAndSettle();
-    Finder result() => find
-        .ancestor(
-            of: find.textContaining('Mode tulisan.'),
-            matching: find.byType(Semantics))
-        .first;
-    await tester.scrollUntilVisible(find.text('Ulangi'), 300);
-    expect(tester.widget<Semantics>(result()).properties.liveRegion, isFalse);
-    speechFails = true;
-    await tester.tap(find.text('Ulangi'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<Semantics>(result()).properties.liveRegion, isTrue);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('guide supports large text on a narrow phone', (tester) async {
-    tester.view.physicalSize = const Size(360, 800);
-    tester.view.devicePixelRatio = 1;
-    tester.platformDispatcher.textScaleFactorTestValue = 2;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await tester.pumpWidget(const NetraApp());
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Panduan penggunaan'));
-    await tester.pumpAndSettle();
-    expect(find.text('Tutup panduan'), findsOneWidget);
-    expect(tester.takeException(), isNull);
+    expect(find.text('Jarak dan arahan jalan (TIPSv2)'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Kelola wajah keluarga'), 300);
+    expect(find.text('Kelola wajah keluarga'), findsOneWidget);
   });
 }

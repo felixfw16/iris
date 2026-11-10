@@ -18,3 +18,7 @@ android/app/src/main/cpp/whisper.cpp/
 __pycache__/
 *.part
 evaluation/results/
+
+# Model demo diekspor dari demo/siapkan_model.py
+demo/models/*.onnx
+demo/hf/
