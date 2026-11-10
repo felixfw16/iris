@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulasi Pipeline IRIS</title>
+<style>
+  :root { --bg:#f6f7f8; --card:#fff; --ink:#15191c; --muted:#56626a; --line:#d9dfe3; --accent:#1f6feb; --accent-soft:#e3edff;
+          --ok:#1a7f4b; --ok-soft:#e3f4ea; --skip:#6b7680; --warn:#9a5b00; --warn-soft:#fff3dc; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0e1316; --card:#161d21; --ink:#e7edf0; --muted:#9fb0b8; --line:#2a363d;
+          --accent:#58a6ff; --accent-soft:#132a45; --ok:#3fb27f; --ok-soft:#12301f; --skip:#9aa6ad; --warn:#f0b44c; --warn-soft:#33260d; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:1240px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .card h2 { font-size:15px; margin:0 0 12px; }
+  .grid { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:16px; margin-top:16px; }
+  @media (max-width:900px) { .grid { grid-template-columns:1fr; } }
+
+  /* Pipeline diagram */
+  .pipe { display:flex; flex-wrap:wrap; align-items:stretch; gap:8px 0; }
+  .node { width:146px; border:2px solid var(--line); border-radius:10px; padding:12px; background:var(--card); transition:border-color .2s, background .2s; }
+  .node .who { font-weight:700; font-size:13px; }
+  .node .what { color:var(--muted); font-size:12px; line-height:1.35; min-height:32px; }
+  .node .state { margin-top:6px; font-size:12px; font-weight:600; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .node.active { border-color:var(--accent); background:var(--accent-soft); }
+  .node.active .state { color:var(--accent); }
+  .node.active .state::before { content:''; display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--accent); margin-right:6px; animation:pulse 1s infinite; }
+  .node.done { border-color:var(--ok); background:var(--ok-soft); }
+  .node.done .state { color:var(--ok); }
+  .node.skipped { border-style:dashed; }
+  .node.empty { border-color:var(--warn); background:var(--warn-soft); }
+  .node.empty .state { color:var(--warn); }
+  .node.skipped .state { color:var(--skip); }
+  .arrow { align-self:center; width:22px; text-align:center; color:var(--muted); font-size:18px; }
+  @keyframes pulse { 50% { opacity:.25; } }
+  @media (prefers-reduced-motion: reduce) { .node.active .state::before { animation:none; } }
+  .detail { margin-top:4px; font-size:11px; color:var(--muted); line-height:1.3; word-break:break-word; }
+
+  /* Inputs and results */
+  .media { position:relative; background:#000; border-radius:8px; overflow:hidden; aspect-ratio:4/3; display:grid; place-items:center; }
+  .media video, .media canvas, .media img { width:100%; height:100%; object-fit:contain; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  button, .file { border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:8px; padding:9px 14px; font:inherit; cursor:pointer; }
+  button.primary { background:#1f6feb; color:#fff; border-color:#1f6feb; font-weight:600; }
+  button:disabled { opacity:.5; cursor:wait; }
+  input[type=text] { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; background:var(--bg); color:var(--ink); }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .chip { font-size:13px; padding:8px 14px; border-radius:999px; }
+  .answer { font-size:18px; font-weight:600; line-height:1.45; margin:12px 0 4px; min-height:26px; }
+  .total { font-size:13px; color:var(--muted); }
+  ul.objs { list-style:none; padding:0; margin:8px 0 0; font-size:13px; columns:2; column-gap:16px; }
+  ul.objs li { display:flex; gap:8px; align-items:center; padding:3px 0; break-inside:avoid; }
+  .dot { width:12px; height:12px; border-radius:3px; flex:none; }
+  ol.log { margin:0; padding:0 0 0 22px; font-size:13px; max-height:240px; overflow:auto; }
+  ol.log li { padding:2px 0; }
+  ol.log time { color:var(--muted); font-variant-numeric:tabular-nums; margin-right:6px; }
+  .err { color:#d1242f; white-space:pre-wrap; }
+  .placeholder { color:#c5d0d6; padding:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Simulasi pipeline IRIS</h1>
+  <p class="sub">Lihat siapa yang bekerja di setiap tahap, berapa lama, dan apa hasilnya. Diproses di laptop ini (CPU), bukan di HP.</p>
+
+  <section class="card">
+    <h2>Alur proses</h2>
+    <div class="pipe" id="pipe"></div>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <h2>1. Foto dan pertanyaan</h2>
+      <div class="media"><video id="video" autoplay playsinline muted hidden></video><img id="preview" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="Foto yang akan dianalisis" hidden><span id="noPhoto" class="placeholder">Ambil atau unggah foto</span></div>
+      <div class="row">
+        <button id="camera">Nyalakan webcam</button>
+        <button id="snap" disabled>Ambil foto</button>
+        <label class="file">Unggah foto <input id="upload" type="file" accept="image/*" hidden></label>
+        <button id="sample">Pakai foto contoh</button>
+      </div>
+      <div class="row" role="radiogroup" aria-label="Mode detektor">
+        <label><input type="radio" name="mode" value="bebas" checked> Tanpa kelas (FastSAM, Gemma menamai)</label>
+        <label><input type="radio" name="mode" value="kosakata"> Kosakata 63 kelas (YOLO-World)</label>
+      </div>
+      <input id="query" type="text" value="di depan saya ini ada apa" aria-label="Pertanyaan" style="margin-top:14px">
+      <div class="chips" id="chips"></div>
+      <div class="row"><button class="primary" id="run">Jalankan pipeline</button></div>
+    </section>
+
+    <section class="card">
+      <h2>2. Hasil tiap tahap</h2>
+      <div class="media"><canvas id="canvas" width="640" height="480" aria-label="Foto dengan kotak dan mask"></canvas></div>
+      <p class="answer" id="answer" aria-live="polite"></p>
+      <p class="total" id="total"></p>
+      <ul class="objs" id="objects"></ul>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top:16px">
+    <h2>Log: siapa mengerjakan apa</h2>
+    <ol class="log" id="log"></ol>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+// Pipeline stages in order: who does the work and what it does.
+const mode = () => document.querySelector('input[name=mode]:checked').value;
+const STAGES_KOSAKATA = [
+  ['input', 'Browser', 'kirim foto + pertanyaan'],
+  ['router', 'Router', 'aturan kata kunci: jalur, benda, jangkar'],
+  ['translate', 'Gemma 4 E2B', 'terjemahkan benda baru ke Inggris'],
+  ['detect', 'YOLOv8s-WorldV2', 'cari 63 kelas ruangan + jalan'],
+  ['detect_new', 'YOLO-World', 'cari kelas dari pertanyaan'],
+  ['filter', 'Penyaring', 'pilih benda dicari / di jangkar'],
+  ['segment', 'MobileSAM', 'mask tiap kotak'],
+  ['annotate', 'Anotasi', 'mask bernomor di foto'],
+  ['name', 'Gemma 4 E2B', 'beri nama tiap nomor (mode tanpa kelas)'],
+  ['answer', 'Gemma 4 E2B', 'jawab dari foto + daftar objek'],
+];
+// Class-free mode: the detector only finds objects; Gemma names each number at the end.
+const STAGES_BEBAS = STAGES_KOSAKATA.map(([id, who, what]) =>
+  id === 'detect' ? [id, 'FastSAM-s (YOLOv8-seg)', 'temukan semua benda, tanpa kelas'] :
+  id === 'filter' ? [id, 'Penyaring', 'buang lantai/dinding, serpihan, potongan'] :
+  [id, who, what]);
+let STAGES = STAGES_BEBAS;
+const timers = {};
+let photo = null, photoImage = null, runStarted = 0;
+
+function buildPipe() {
+  $('pipe').innerHTML = STAGES.map(([id, who, what], i) =>
+    (i ? '<span class="arrow" aria-hidden="true">→</span>' : '') +
+    `<div class="node" id="node-${id}"><div class="who">${who}</div><div class="what">${what}</div>` +
+    `<div class="state" id="state-${id}">menunggu</div><div class="detail" id="detail-${id}"></div></div>`).join('');
+}
+buildPipe();
+document.querySelectorAll('input[name=mode]').forEach(radio => radio.onchange = () => {
+  STAGES = mode() === 'bebas' ? STAGES_BEBAS : STAGES_KOSAKATA; buildPipe();
+});
+
+function log(text) {
+  const t = ((performance.now() - runStarted) / 1000).toFixed(2);
+  $('log').insertAdjacentHTML('beforeend', `<li><time>${t} s</time>${text}</li>`);
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+function setStage(event) {
+  const node = $('node-' + event.id), state = $('state-' + event.id), who = STAGES.find(s => s[0] === event.id);
+  if (!node) return;
+  clearInterval(timers[event.id]);
+  node.classList.remove('active', 'done', 'skipped', 'empty');
+  node.classList.add(event.empty ? 'empty' : event.state);
+  if (event.state === 'active') {
+    const begun = performance.now();
+    state.textContent = 'memproses… 0.0 s';
+    timers[event.id] = setInterval(() => { state.textContent = `memproses… ${((performance.now() - begun) / 1000).toFixed(1)} s`; }, 100);
+    log(`<b>${who[1]}</b> mulai: ${who[2]}`);
+  } else if (event.state === 'done') {
+    state.textContent = (event.empty ? 'tidak menemukan · ' : 'selesai · ') + `${event.ms} ms`;
+    $('detail-' + event.id).textContent = event.detail || '';
+    log(`<b>${who[1]}</b> selesai (${event.ms} ms): ${event.detail || ''}`);
+  } else {
+    state.textContent = 'dilewati';
+    $('detail-' + event.id).textContent = event.detail || '';
+    log(`<b>${who[1]}</b> dilewati: ${event.detail || ''}`);
+  }
+}
+
+// Drawing: the photo, then boxes as they arrive, then masks.
+function draw(items, withMasks) {
+  const canvas = $('canvas'), ctx = canvas.getContext('2d');
+  if (!photoImage || !photoImage.complete) { ctx.clearRect(0, 0, canvas.width, canvas.height); return; }
+  canvas.width = photoImage.naturalWidth; canvas.height = photoImage.naturalHeight;
+  ctx.drawImage(photoImage, 0, 0);
+  const line = Math.max(2, canvas.width / 320), size = Math.max(16, Math.round(canvas.width / 40));
+  ctx.font = `bold ${size}px system-ui`;
+  for (const item of items || []) {
+    const color = item.color || '#ffd23f';
+    if (withMasks && item.polygon && item.polygon.length > 2) {
+      ctx.beginPath(); item.polygon.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath();
+      ctx.globalAlpha = .35; ctx.fillStyle = color; ctx.fill(); ctx.globalAlpha = 1;
+    }
+    const [x1, y1, x2, y2] = item.box;
+    ctx.lineWidth = line; ctx.strokeStyle = color; ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    const tag = item.id ? `${item.id} ${item.label}` : item.label;
+    const w = ctx.measureText(tag).width + 12, h = size + 10, top = Math.max(0, y1 - h);
+    ctx.fillStyle = color; ctx.fillRect(x1, top, w, h);
+    ctx.fillStyle = '#000'; ctx.fillText(tag, x1 + 6, top + h - 7);
+  }
+}
+function listObjects(items) {
+  $('objects').innerHTML = (items || []).map(d =>
+    `<li><span class="dot" style="background:${d.color || '#ffd23f'}"></span><b>${d.id ? d.id + '. ' : ''}${d.label}</b> <span style="color:var(--muted)">${d.source} · ${d.conf}</span></li>`).join('');
+}
+
+const examples = ['di depan saya ini ada apa', 'cuaca hari ini gimana', 'ada apa di meja ini', 'di kamar saya ada apa', 'di mana charger saya'];
+for (const text of examples) {
+  const chip = document.createElement('button');
+  chip.className = 'chip'; chip.textContent = text;
+  chip.onclick = () => { $('query').value = text; };
+  $('chips').append(chip);
+}
+function usePhoto(dataUrl) {
+  photo = dataUrl.split(',')[1];
+  photoImage = new Image();
+  photoImage.onload = () => draw([], false);
+  photoImage.src = dataUrl;
+  $('preview').src = dataUrl; $('preview').hidden = false;
+  $('video').hidden = true; $('noPhoto').hidden = true;
+}
+$('camera').onclick = async () => {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 960 } });
+    $('video').srcObject = stream; $('video').hidden = false; $('preview').hidden = true; $('noPhoto').hidden = true; $('snap').disabled = false;
+  } catch (error) { alert('Webcam tidak tersedia: ' + error.message); }
+};
+$('snap').onclick = () => {
+  const video = $('video'), canvas = document.createElement('canvas');
+  canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+  usePhoto(canvas.toDataURL('image/jpeg', .9));
+};
+$('sample').onclick = async () => {
+  const blob = await (await fetch('contoh.jpg')).blob();
+  const reader = new FileReader(); reader.onload = () => usePhoto(reader.result); reader.readAsDataURL(blob);
+};
+$('upload').onchange = (event) => {
+  const file = event.target.files[0]; if (!file) return;
+  const reader = new FileReader(); reader.onload = () => usePhoto(reader.result); reader.readAsDataURL(file);
+};
+
+$('run').onclick = async () => {
+  const query = $('query').value.trim();
+  if (!query) return alert('Isi pertanyaan dulu.');
+  if (!photo && !/cuaca|jam berapa|tanggal|berita|suhu|harga/i.test(query)) return alert('Ambil atau unggah foto dulu.');
+  Object.values(timers).forEach(clearInterval);
+  STAGES = mode() === 'bebas' ? STAGES_BEBAS : STAGES_KOSAKATA;
+  buildPipe(); $('log').innerHTML = ''; $('answer').textContent = ''; $('total').textContent = ''; $('objects').innerHTML = '';
+  draw([], false);
+  $('run').disabled = true;
+  runStarted = performance.now();
+  setStage({ id: 'input', state: 'active' });
+  try {
+    const response = await fetch('/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, image_b64: photo, mode: mode() }) });
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const event = JSON.parse(buffer.slice(0, newline)); buffer = buffer.slice(newline + 1);
+        if (event.type === 'stage') setStage(event);
+        else if (event.type === 'boxes') { draw(event.items, false); listObjects(event.items); }
+        else if (event.type === 'masks') { draw(event.items, true); listObjects(event.items); }
+        else if (event.type === 'answer') { $('answer').textContent = event.text; log(`<b>Jawaban</b>: ${event.text}`); }
+        else if (event.type === 'done') $('total').textContent = `Total di server: ${(event.total_ms / 1000).toFixed(1)} s · di browser: ${((performance.now() - runStarted) / 1000).toFixed(1)} s`;
+        else if (event.type === 'error') { $('answer').innerHTML = `<span class="err">${event.message}</span>`; log('Error: ' + event.message); }
+      }
+    }
+  } catch (error) {
+    $('answer').innerHTML = `<span class="err">${error.message}</span>`;
+  } finally {
+    Object.values(timers).forEach(clearInterval);
+    $('run').disabled = false;
+  }
+};
+</script>
+</body>
+</html>
