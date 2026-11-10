@@ -305,6 +305,7 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
         var arDepthSeen = false
+        val announcer = Announcer()
         val arStarted = System.currentTimeMillis()
         var source = if (useAr) "YOLO + ARCore Depth" else "YOLO + TIPSv2"
         emit(mapOf("type" to "depthSource", "generation" to token, "source" to source))
@@ -324,6 +325,7 @@ class MainActivity : FlutterFragmentActivity() {
                         haptic(120)
                     }
                     history.clear() // readings from before the tilt must not decide the next cue
+                    announcer.reset() // raised again: describe the view afresh
                     android.util.Log.i("IRIS", "Walk hold: facing floor, tilt=${"%.0f".format(tilt)}")
                     Thread.sleep(300); continue
                 }
@@ -396,11 +398,15 @@ class MainActivity : FlutterFragmentActivity() {
                     android.util.Log.i("IRIS", "Walk cue $source ${System.currentTimeMillis() - started} ms depth=${arNow != null || depth != null} level=$level " +
                         "sectors=${median.joinToString { "%.1f".format(it) }} items=${items.map { "${it.label}:${it.meters}" }}: $text")
                     if (walking && token == generation) {
-                        // Beep every frame (instant); speech only when the short cue's key changes (Dart).
+                        // Beep every frame (instant). Speech only at announcement points: at the start,
+                        // after ~2 m walked or a turn (ARCore pose), or at once when it gets worse.
                         beep.update(level)
-                        val (key, say) = SceneReport.speech(cue, items).let { it[0] to it[1] }
+                        val key = SceneReport.speech(cue, items)[0]
+                        val hazard = if (key.startsWith("awas ")) key.removePrefix("awas ") else ""
+                        val announce = announcer.decide(level, hazard, median[2] < PathGuide.FAR, arNow?.x ?: Double.NaN, arNow?.z ?: Double.NaN,
+                            arNow?.heading ?: Double.NaN, System.currentTimeMillis())
                         emit(mapOf("type" to "walk", "generation" to token, "level" to level, "text" to text, "source" to source,
-                            "key" to key, "say" to say,
+                            "announce" to announce, "urgent" to (level == PathGuide.STOP || hazard.isNotEmpty()),
                             "sectors" to median.toList(), "landmarks" to SceneReport.landmarks(items, fieldOfView.toDouble())))
                         if (level == PathGuide.STOP) haptic(250)
                     }

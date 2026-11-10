@@ -60,7 +60,6 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _native = NativeBridge();
-  final _cues = CueGate();
   final _landmarks = <String, int>{};
   final _gemma = ValueNotifier<GemmaDownload>(const GemmaDownload());
   StreamSubscription<Map<Object?, Object?>>? _subscription;
@@ -187,45 +186,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _depthSource = event['source'] as String? ?? _depthSource;
     });
     if (_phase != Phase.idle) return;
-    // The panel always shows the full current cue; the voice says a short one only on change.
+    // The panel always shows the current cue; the voice speaks only at announcement points.
     _show(text);
     // Let a Gemma hazard warning finish unless the path cue says stop.
     if (now - _hazardAt < 4000 && level < 2) return;
-    final key = event['key'] as String? ?? text;
-    final say = event['say'] as String? ?? text;
-    final urgent = _cues.decide(key, level, now);
-    if (urgent != null) {
-      unawaited(_cue(say, key, level, urgent, now));
-      return;
-    }
-    // Quiet moment: name a landmark not announced in the last 20 seconds.
+    // Native decides when to speak: at the start, after ~2 m walked or a turn, or at once when
+    // the way gets worse. Between announcements the beep carries the distance.
+    if (event['announce'] != true) return;
+    var say = text;
     if (level == 0) {
+      // A quiet, clear moment: add one landmark not mentioned in the last 20 seconds.
       for (final mark in (event['landmarks'] as List? ?? []).cast<String>()) {
         final key = mark.split(',').first;
         if (now - (_landmarks[key] ?? -100000) > 20000) {
-          // Never cut a cue short for a landmark: skipped while speech is playing.
-          unawaited(_native
-              .call<bool>('speakCue', {'text': mark, 'urgent': false})
-              .then((spoken) {
-            if (spoken == true) _landmarks[key] = now;
-          }, onError: (Object _) {}));
-          return;
+          _landmarks[key] = now;
+          say = '$say $mark';
+          break;
         }
       }
     }
+    unawaited(_cue(say, event['urgent'] == true));
   }
 
-  /// Speaks a short walking cue; normal cues never cut off speech that is still playing.
-  Future<void> _cue(String say, String key, int level, bool urgent, int now) async {
+  /// Speaks a walking announcement; a normal one never cuts off speech that is still playing.
+  Future<void> _cue(String say, bool urgent) async {
     try {
       final spoken = await _native
           .call<bool>('speakCue', {'text': say, 'urgent': urgent});
-      if (spoken == true) {
-        _cues.spoken(key, level, now);
-        _lastNarration = say;
-      }
+      if (spoken == true) _lastNarration = say;
     } on PlatformException catch (_) {
-      // The cue stays on screen; the next frame retries.
+      // The cue stays on screen.
     }
   }
 
@@ -240,7 +230,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _stop() async {
     _generation++;
-    _cues.reset();
     _landmarks.clear();
     if (mounted) {
       setState(() {
@@ -271,7 +260,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _startWalk() async {
     await _stop();
     if (!await _permissions()) return;
-    _cues.reset();
     try {
       await _native.call<void>('startWalk', {'generation': _generation});
       if (!mounted) return;

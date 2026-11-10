@@ -42,7 +42,9 @@ class ArDepth(private val activity: Activity) : AutoCloseable {
      * [depth] in metres along the view (for objects), [obstacles] as horizontal metres to points
      * between 12 cm and 2 m above the floor (for the walking cue; the floor itself is removed).
      */
-    class Frame(val image: Bitmap, val depth: FloatArray, val obstacles: FloatArray, val depthWidth: Int, val depthHeight: Int)
+    class Frame(val image: Bitmap, val depth: FloatArray, val obstacles: FloatArray, val depthWidth: Int, val depthHeight: Int,
+                /** Camera position on the floor plane (metres) and heading (degrees), from the ARCore pose. */
+                val x: Double, val z: Double, val heading: Double)
 
     private val thread = Executors.newSingleThreadScheduledExecutor()
     // Depth from motion needs consecutive camera frames: keep calling update() at ~30 fps,
@@ -104,11 +106,16 @@ class ArDepth(private val activity: Activity) : AutoCloseable {
             val intrinsics = frame.camera.imageIntrinsics
             val scale = width.toFloat() / intrinsics.imageDimensions[0]
             val focal = intrinsics.focalLength; val principal = intrinsics.principalPoint
-            val pose = FloatArray(16).also { frame.camera.pose.toMatrix(it, 0) }
+            val cameraPose = frame.camera.pose
+            val pose = FloatArray(16).also { cameraPose.toMatrix(it, 0) }
+            // The camera looks down its -Z axis; its heading on the floor plane is that direction's angle.
+            val axis = cameraPose.zAxis
+            val heading = Math.toDegrees(Math.atan2(-axis[0].toDouble(), -axis[2].toDouble()))
             val obstacles = FloorFilter.obstacles(raw, width, height, focal[0] * scale, focal[1] * scale,
                 principal[0] * scale, principal[1] * scale, pose)
             val (upright, uprightWidth, uprightHeight) = turn(raw, width, height)
-            Frame(bitmap, upright, turn(obstacles, width, height).first, uprightWidth, uprightHeight)
+            Frame(bitmap, upright, turn(obstacles, width, height).first, uprightWidth, uprightHeight,
+                cameraPose.tx().toDouble(), cameraPose.tz().toDouble(), heading)
         }
     }
 
