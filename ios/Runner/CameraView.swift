@@ -47,7 +47,7 @@ final class CameraView: NSObject, FlutterPlatformView, AVCaptureVideoDataOutputS
     private weak var host: SessionHost?
     private let session = AVCaptureSession()
     private let output = AVCaptureVideoDataOutput()
-    private let queue = DispatchQueue(label: "id.sahabatnetra.camera")
+    private let queue = DispatchQueue(label: "com.mfa.iris.camera")
     private var disposed = false
     private var lastFrameAt: Double = 0
 
@@ -97,6 +97,15 @@ final class CameraView: NSObject, FlutterPlatformView, AVCaptureVideoDataOutputS
             session.addOutput(output)
         }
         session.commitConfiguration()
+    }
+
+    /// Frees the capture device without tearing the view down. ARKit needs exclusive
+    /// camera access, so the preview must yield while a scene session runs.
+    func release() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.session.isRunning { self.session.stopRunning() }
+        }
     }
 
     func rebind() {

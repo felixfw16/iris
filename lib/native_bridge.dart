@@ -1,8 +1,8 @@
 import 'package:flutter/services.dart';
 
 class NativeBridge {
-  static const channel = MethodChannel('id.sahabatnetra/control');
-  static const events = EventChannel('id.sahabatnetra/events');
+  static const channel = MethodChannel('com.mfa.iris/control');
+  static const events = EventChannel('com.mfa.iris/events');
 
   Stream<Map<Object?, Object?>> get updates => events
       .receiveBroadcastStream()

@@ -2,8 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sahabat_netra/main.dart';
-import 'package:sahabat_netra/native_bridge.dart';
+import 'package:iris/main.dart';
+import 'package:iris/native_bridge.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -37,7 +37,7 @@ void main() {
     });
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-            const MethodChannel('id.sahabatnetra/events'), (_) async => null);
+            const MethodChannel('com.mfa.iris/events'), (_) async => null);
   });
   testWidgets('stopping Qwen suppresses late speech and defaults thinking off',
       (tester) async {

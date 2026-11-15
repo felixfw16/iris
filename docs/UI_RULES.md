@@ -206,7 +206,7 @@ rest of the suite:
 
 ```dart
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sahabat_netra/main.dart';
+import 'package:iris/main.dart';
 
 void main() {
   testWidgets('follows accessibility guidelines', (tester) async {

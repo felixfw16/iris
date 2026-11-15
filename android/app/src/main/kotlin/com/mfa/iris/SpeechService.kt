@@ -1,4 +1,4 @@
-package id.sahabatnetra.app
+package com.mfa.iris
 
 import android.Manifest
 import android.content.Context

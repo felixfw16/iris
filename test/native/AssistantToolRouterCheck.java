@@ -1,4 +1,4 @@
-import id.sahabatnetra.app.AssistantToolRouter;
+import com.mfa.iris.AssistantToolRouter;
 
 public final class AssistantToolRouterCheck {
     private static void check(String question, String expected) {

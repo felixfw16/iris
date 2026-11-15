@@ -1,4 +1,4 @@
-package id.sahabatnetra.app
+package com.mfa.iris
 
 import org.junit.Assert.*
 import org.junit.Test

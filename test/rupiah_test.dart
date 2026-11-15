@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sahabat_netra/rupiah.dart';
+import 'package:iris/rupiah.dart';
 
 void main() {
   test('reads matching digits and printed Indonesian denomination', () {

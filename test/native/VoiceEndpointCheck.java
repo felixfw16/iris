@@ -1,4 +1,4 @@
-import id.sahabatnetra.app.VoiceEndpoint;
+import com.mfa.iris.VoiceEndpoint;
 
 public final class VoiceEndpointCheck {
     private static boolean feed(VoiceEndpoint detector, double rms, int frames) {

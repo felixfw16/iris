@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 final class SecureStore {
-    private let service = "id.sahabatnetra.app.private"
+    private let service = "com.mfa.iris.private"
     private let lock = NSLock()
 
     func put(_ name: String, _ value: String) throws {

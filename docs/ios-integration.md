@@ -10,7 +10,7 @@ app has never been compiled or run on iOS.
 ## What exists
 
 The authored half of the integration: the Swift side of the platform channel, written to
-match the Android contract in `android/app/src/main/kotlin/id/sahabatnetra/app/`. These are
+match the Android contract in `android/app/src/main/kotlin/com/mfa/iris/`. These are
 the files `flutter create` never generates.
 
 | File | Role | Android counterpart |
@@ -128,7 +128,7 @@ The tool router is dead code on iOS rather than a missing feature, because
 already records. It becomes a real gap at the point an SLM runtime is wired for iOS, and the
 router has to be ported with it to keep the mapping deterministic.
 
-Both files under `test/native/` compile against `id.sahabatnetra.app` and exercise Android
+Both files under `test/native/` compile against `com.mfa.iris` and exercise Android
 classes only, so running the full suite on the Windows host leaves these two components
 unverified on iOS. We have not run either check, here or anywhere.
 
@@ -159,7 +159,7 @@ Then open `ios/Runner.xcworkspace` and add every `ios/Runner/*.swift` file to th
 target. `flutter create` registers only the files its own template knows about, so the
 authored Swift files compile only once they are in the target's Compile Sources.
 
-Set the bundle identifier to `id.sahabatnetra.app` to match `applicationId` on Android.
+Set the bundle identifier to `com.mfa.iris` to match `applicationId` on Android.
 
 ## Expected first failures
 

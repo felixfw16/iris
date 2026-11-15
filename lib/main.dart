@@ -8,7 +8,7 @@ import 'rupiah.dart';
 
 class CameraPreview extends StatelessWidget {
   const CameraPreview({super.key});
-  static const viewType = 'id.sahabatnetra/camera';
+  static const viewType = 'com.mfa.iris/camera';
   @override
   Widget build(BuildContext context) {
     switch (defaultTargetPlatform) {
@@ -72,6 +72,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _gate = NarrationGate();
   StreamSubscription<Map<Object?, Object?>>? _subscription;
   Map<Object?, Object?> _status = {};
+  Map<Object?, Object?> _scene = {};
   ScanMode _mode = ScanMode.objects;
   String _message = 'Selamat datang. Pilih mode, lalu arahkan kamera.';
   String _lastNarration = '';
@@ -96,6 +97,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted)
         setState(() {
           _status = status;
+          _scene = Map<Object?, Object?>.from(status['scene'] as Map? ?? {});
           _cameraAllowed = status['cameraPermission'] == true;
         });
     } on PlatformException catch (error) {
@@ -261,6 +263,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return narrateObjects(items, withDistance: true);
       });
 
+  bool get _sceneSupported => _scene['supported'] == true;
+  bool get _meshSupported => _scene['mesh'] == true;
+
+  Future<void> _checkPath() => _run(() async {
+        _show('Memeriksa jalur di depan. Gerakkan ponsel perlahan…');
+        final response = await _native.call<Map>('checkPath');
+        return response?['text'] as String?;
+      });
+
+  Future<void> _surfaces() => _run(() async {
+        _show('Mengenali permukaan di sekeliling. Gerakkan ponsel perlahan…');
+        return _native.call<String>('describeSurfaces');
+      });
+
+  Future<void> _seat() => _run(() async {
+        _show('Mencari tempat duduk. Gerakkan ponsel perlahan ke sekeliling…');
+        final response = await _native.call<Map>('findSeat');
+        return response?['text'] as String?;
+      });
+
+  Future<void> _unsupportedScene() => _say(
+      'Pemetaan ruang belum didukung pada perangkat ini. Gunakan Ukur jarak untuk perkiraan jarak objek.');
+
   Future<void> _rupiah() => _run(() async {
         _show('Arahkan satu lembar rupiah ke kamera. Membaca tulisan nominal…');
         return narrateRupiah(await _native.call<String>('readText') ?? '');
@@ -314,6 +339,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           await _distance();
         case VoiceCommand.rupiah:
           await _rupiah();
+        case VoiceCommand.path:
+          await (_sceneSupported ? _checkPath() : _unsupportedScene());
+        case VoiceCommand.surfaces:
+          await (_meshSupported ? _surfaces() : _unsupportedScene());
+        case VoiceCommand.seat:
+          await (_meshSupported ? _seat() : _unsupportedScene());
         case VoiceCommand.repeat:
           await _say(_lastNarration.isEmpty
               ? 'Belum ada hasil untuk diulangi.'
@@ -325,8 +356,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           await _say(
               'Pengukuran jarak memakai model yang sama untuk dalam dan luar ruangan.');
         case VoiceCommand.unknown:
-          await _say(
-              'Perintah belum dikenali. Coba: pindai, tulisan, keluarga, jarak, atau jelaskan foto.');
+          await _say(_sceneSupported
+              ? 'Perintah belum dikenali. Coba: pindai, tulisan, keluarga, jarak, jalur, tempat duduk, atau jelaskan foto.'
+              : 'Perintah belum dikenali. Coba: pindai, tulisan, keluarga, jarak, atau jelaskan foto.');
       }
     } on PlatformException catch (error) {
       if (generation == _generation)
@@ -576,6 +608,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   icon: const Icon(Icons.payments_outlined),
                   label: const Text('Baca rupiah'))),
             ]),
+            if (_sceneSupported) ...[
+              const SizedBox(height: 12),
+              Wrap(spacing: 10, runSpacing: 10, children: [
+                _gated(OutlinedButton.icon(
+                    onPressed: _busy || _listening ? null : _checkPath,
+                    icon: const Icon(Icons.alt_route),
+                    label: const Text('Periksa jalur'))),
+                if (_meshSupported)
+                  _gated(OutlinedButton.icon(
+                      onPressed: _busy || _listening ? null : _surfaces,
+                      icon: const Icon(Icons.texture),
+                      label: const Text('Kenali permukaan'))),
+                if (_meshSupported)
+                  _gated(OutlinedButton.icon(
+                      onPressed: _busy || _listening ? null : _seat,
+                      icon: const Icon(Icons.chair_outlined),
+                      label: const Text('Cari tempat duduk'))),
+              ]),
+            ],
             const SizedBox(height: 18),
             Container(
                 padding: const EdgeInsets.all(20),
@@ -684,6 +735,7 @@ class _SettingsPageState extends State<SettingsPage> {
       TextEditingController(text: widget.status['gptModel'] as String? ?? '');
   late bool _online = widget.online;
   String _notice = '';
+  String _diagnostics = '';
   Future<void> _save() async {
     try {
       await widget.native.call<void>('saveSettings',
@@ -691,6 +743,26 @@ class _SettingsPageState extends State<SettingsPage> {
       if (mounted) Navigator.pop(context, _online);
     } on PlatformException catch (e) {
       if (mounted) setState(() => _notice = e.message ?? 'Gagal menyimpan.');
+    }
+  }
+
+  Future<void> _loadDiagnostics() async {
+    try {
+      final data = await widget.native.call<Map>('diagnostics') ?? {};
+      final entries = Map<Object?, Object?>.from(data).entries.toList()
+        ..sort((a, b) => '${a.key}'.compareTo('${b.key}'));
+      if (mounted)
+        setState(() {
+          _diagnostics =
+              entries.map((entry) => '${entry.key}: ${entry.value}').join('\n');
+          _notice = 'Diagnostik dimuat.';
+        });
+    } on PlatformException catch (e) {
+      if (mounted)
+        setState(() => _notice = e.message ?? 'Diagnostik tidak tersedia.');
+    } on MissingPluginException {
+      if (mounted)
+        setState(() => _notice = 'Diagnostik belum tersedia pada platform ini.');
     }
   }
 
@@ -784,6 +856,29 @@ class _SettingsPageState extends State<SettingsPage> {
                   setState(() => _notice = path ?? 'Ekspor dibatalkan.');
               },
               child: const Text('Ekspor metrik penelitian (CSV)')),
+          const SizedBox(height: 24),
+          const Text('Diagnostik pengembang',
+              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          const Text(
+              'Keluaran teknis untuk pencatatan penelitian. Pembaca layar melewati isinya.',
+              style: TextStyle(fontSize: 14, color: Color(0xffb5c8d0))),
+          OutlinedButton(
+              onPressed: _loadDiagnostics,
+              child: const Text('Muat diagnostik perangkat')),
+          // Rule 9: a key-value dump reads as unparseable noise through a screen
+          // reader, so the panel is excluded and the button above announces it.
+          if (_diagnostics.isNotEmpty)
+            ExcludeSemantics(
+                child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    margin: const EdgeInsets.only(top: 12),
+                    decoration: BoxDecoration(
+                        color: const Color(0xff172930),
+                        borderRadius: BorderRadius.circular(12)),
+                    child: Text(_diagnostics,
+                        style: const TextStyle(
+                            fontFamily: 'monospace', fontSize: 13)))),
         ]));
   }
 }

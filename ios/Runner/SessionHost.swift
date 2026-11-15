@@ -8,7 +8,7 @@ final class SessionHost: NSObject {
     private let messenger: FlutterBinaryMessenger
     private weak var controller: UIViewController?
     private var sink: FlutterEventSink?
-    private let worker = DispatchQueue(label: "id.sahabatnetra.worker")
+    private let worker = DispatchQueue(label: "com.mfa.iris.worker")
     private let busy = NSLock()
     private var working = false
     private let frameLock = NSLock()
@@ -20,6 +20,10 @@ final class SessionHost: NSObject {
     private var generation = 0
     private var foreground = true
     private var lastAnalysisAt = 0
+
+    private let sceneLock = NSLock()
+    private var sceneStorage: AnyObject?
+    private var sceneRunning = false
 
     private let store = SecureStore()
     private let models = ModelFiles()
@@ -39,9 +43,9 @@ final class SessionHost: NSObject {
         self.messenger = messenger
         self.controller = controller
         super.init()
-        registrar.register(CameraFactory(host: self), withId: "id.sahabatnetra/camera")
-        FlutterEventChannel(name: "id.sahabatnetra/events", binaryMessenger: messenger).setStreamHandler(self)
-        FlutterMethodChannel(name: "id.sahabatnetra/control", binaryMessenger: messenger)
+        registrar.register(CameraFactory(host: self), withId: "com.mfa.iris/camera")
+        FlutterEventChannel(name: "com.mfa.iris/events", binaryMessenger: messenger).setStreamHandler(self)
+        FlutterMethodChannel(name: "com.mfa.iris/control", binaryMessenger: messenger)
             .setMethodCallHandler { [weak self] call, result in
                 self?.handle(call, result) ?? result(FlutterError(code: "operation", message: "Sesi tidak aktif.", details: nil))
             }
@@ -86,6 +90,7 @@ final class SessionHost: NSObject {
                 "cameraPermission": cameraAllowed,
                 "hasApiKey": !(store.get("api_key") ?? "").isEmpty,
                 "gptModel": store.get("gpt_model") ?? "",
+                "scene": SceneSupport.status(),
             ])
         case "requestCamera":
             if cameraAllowed {
@@ -117,6 +122,7 @@ final class SessionHost: NSObject {
         case "stop":
             scanning = false
             generation = arguments["generation"] as? Int ?? generation + 1
+            stopScene()
             gpt.cancel()
             qwen.cancel()
             speech.stop()
@@ -182,6 +188,23 @@ final class SessionHost: NSObject {
                     tools: { name in try self.runTool(name, token: token) },
                     isCurrent: { token == self.generation })
             }
+        case "checkPath":
+            runTask(result, "scene_path") { [weak self] in
+                guard let self else { throw SessionError.cancelled }
+                return try self.checkPath()
+            }
+        case "describeSurfaces":
+            runTask(result, "scene_surfaces") { [weak self] in
+                guard let self else { throw SessionError.cancelled }
+                return try self.describeSurfaces()
+            }
+        case "findSeat":
+            runTask(result, "scene_seat") { [weak self] in
+                guard let self else { throw SessionError.cancelled }
+                return try self.findSeat()
+            }
+        case "diagnostics":
+            result(diagnostics())
         case "saveSettings":
             do {
                 try saveSettings(arguments)
@@ -236,6 +259,167 @@ final class SessionHost: NSObject {
             try store.put("api_key", key)
         }
         try store.put("gpt_model", model)
+    }
+
+    // MARK: - Scene geometry
+
+    /// The ARKit session and the AVCaptureSession cannot hold the camera at the same time,
+    /// so the scene layer stops the preview captures and publishes its own frames into the
+    /// same buffer the detectors already read.
+    @available(iOS 14.0, *)
+    private func scene() throws -> SceneGeometry {
+        sceneLock.lock()
+        defer { sceneLock.unlock() }
+        if let existing = sceneStorage as? SceneGeometry { return existing }
+        let created = SceneGeometry { [weak self] image, capturedAt in
+            self?.receiveFrame(image, capturedAt: capturedAt)
+        }
+        sceneStorage = created
+        return created
+    }
+
+    /// Runs on the main queue without deadlocking when the caller is already there.
+    private func onMain(_ action: @escaping () -> Void) {
+        if Thread.isMainThread {
+            action()
+        } else {
+            DispatchQueue.main.sync(execute: action)
+        }
+    }
+
+    private func startScene() throws {
+        guard #available(iOS 14.0, *) else {
+            throw SessionError.unavailable(SceneSupport.unsupported)
+        }
+        guard SceneSupport.available else {
+            throw SessionError.unavailable(SceneSupport.unsupported)
+        }
+        guard cameraAllowed else {
+            throw SessionError.invalid("Izin kamera diperlukan.")
+        }
+        let scene = try scene()
+        guard !scene.running else { return }
+        onMain { [weak self] in
+            self?.cameras.forEach { $0.release() }
+        }
+        clearFrame()
+        try scene.start()
+        sceneLock.lock()
+        sceneRunning = true
+        sceneLock.unlock()
+        emit(["type": "status", "message": "Pemetaan ruang aktif. Gerakkan ponsel perlahan ke sekeliling."])
+    }
+
+    private func stopScene() {
+        guard #available(iOS 14.0, *) else { return }
+        sceneLock.lock()
+        let active = sceneRunning ? sceneStorage as? SceneGeometry : nil
+        sceneRunning = false
+        sceneLock.unlock()
+        guard let active else { return }
+        active.stop()
+        clearFrame()
+        DispatchQueue.main.async { [weak self] in
+            self?.cameras.forEach { $0.rebind() }
+        }
+    }
+
+    /// Deterministic: the reading is arithmetic over the depth buffer or the mesh, and no
+    /// model is consulted, so the alert cannot report a clear path that was not measured.
+    private func checkPath() throws -> [String: Any?] {
+        guard #available(iOS 14.0, *) else { throw SessionError.unavailable(SceneSupport.unsupported) }
+        try startScene()
+        let scene = try scene()
+        let reading = try scene.path()
+        return [
+            "text": scene.describePath(reading),
+            "meters": reading.nearest.map { Double($0) },
+            "source": reading.source,
+            "sampled": reading.sampled,
+            "accepted": reading.accepted,
+        ]
+    }
+
+    private func describeSurfaces() throws -> String {
+        guard #available(iOS 14.0, *) else { throw SessionError.unavailable(SceneSupport.unsupported) }
+        try startScene()
+        let scene = try scene()
+        return scene.describeSurfaces(try scene.surfaces())
+    }
+
+    /// Mesh classification locates the seat; the object detector on the same frame decides
+    /// whether it is taken. One source cannot call a seat free on its own.
+    private func findSeat() throws -> [String: Any?] {
+        guard #available(iOS 14.0, *) else { throw SessionError.unavailable(SceneSupport.unsupported) }
+        try startScene()
+        let scene = try scene()
+        let found = try scene.seats()
+        guard let nearest = found.candidates.first else {
+            return ["text": "Belum ada tempat duduk yang terpetakan. Gerakkan ponsel perlahan ke sekeliling.", "occupied": nil]
+        }
+        var people: [CGRect] = []
+        var detectorRan = false
+        if objects.available, let image = try? snapshot() {
+            if let seen = try? objects.detect(image) {
+                detectorRan = true
+                let scaleX = found.viewport.width / CGFloat(max(image.width, 1))
+                let scaleY = found.viewport.height / CGFloat(max(image.height, 1))
+                people = seen.filter { SessionHost.person($0.label) }.map {
+                    CGRect(x: $0.box.minX * scaleX, y: $0.box.minY * scaleY,
+                           width: $0.box.width * scaleX, height: $0.box.height * scaleY)
+                }
+            }
+        }
+        let occupied = people.contains { $0.contains(nearest.point) }
+        let distance = String(format: "%.1f", nearest.distance)
+        let text: String
+        if occupied {
+            text = "Tempat duduk terdekat sekitar \(distance) meter, tetapi tampak sudah terisi."
+        } else if detectorRan {
+            text = "Ada tempat duduk sekitar \(distance) meter dan tidak terlihat orang di atasnya. Periksa dengan tangan sebelum duduk."
+        } else {
+            text = "Ada tempat duduk sekitar \(distance) meter. Keterisian belum dapat diperiksa. Periksa dengan tangan sebelum duduk."
+        }
+        return [
+            "text": text,
+            "meters": Double(nearest.distance),
+            "area": Double(nearest.area),
+            "occupied": detectorRan ? occupied : nil,
+            "occupancyChecked": detectorRan,
+        ]
+    }
+
+    private static func person(_ label: String) -> Bool {
+        let lowered = label.lowercased()
+        return ["person", "man", "woman", "boy", "girl", "human", "orang"].contains { lowered.contains($0) }
+    }
+
+    /// Developer diagnostics. The Dart side renders this behind ExcludeSemantics so the
+    /// screen reader never reads it out.
+    private var sceneActive: Bool {
+        sceneLock.lock()
+        defer { sceneLock.unlock() }
+        return sceneRunning
+    }
+
+    private func diagnostics() -> [String: Any?] {
+        frameLock.lock()
+        let age = frameAt == 0 ? nil : Int(Date().timeIntervalSince1970 * 1000) - frameAt
+        let width = frame?.width
+        let height = frame?.height
+        frameLock.unlock()
+        return [
+            "onnxLinked": onnxRuntimeLinked,
+            "scene": SceneSupport.status(),
+            "sceneRunning": sceneActive,
+            "frameAgeMs": age,
+            "frameWidth": width,
+            "frameHeight": height,
+            "scanning": scanning,
+            "generation": generation,
+            "cameras": cameras.count,
+            "models": models.status(),
+        ]
     }
 
     private func runTool(_ name: String, token: Int) throws -> String {
@@ -458,6 +642,7 @@ final class SessionHost: NSObject {
         foreground = false
         scanning = false
         generation += 1
+        stopScene()
         speech.stop()
         gpt.cancel()
         qwen.cancel()

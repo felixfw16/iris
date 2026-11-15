@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sahabat_netra/domain.dart';
+import 'package:iris/domain.dart';
 
 void main() {
   test('narration rejects low confidence and invalid metric distances', () {
@@ -51,6 +51,15 @@ void main() {
     expect(parseCommand('baca uang rupiah'), VoiceCommand.rupiah);
     expect(parseCommand('berhenti baca rupiah'), VoiceCommand.stop);
     expect(parseCommand('berhenti pindai'), VoiceCommand.stop);
+    expect(parseCommand('periksa jalur di depan'), VoiceCommand.path);
+    expect(parseCommand('ada penghalang?'), VoiceCommand.path);
+    expect(parseCommand('cari tempat duduk'), VoiceCommand.seat);
+    expect(parseCommand('ada kursi kosong'), VoiceCommand.seat);
+    expect(parseCommand('kenali permukaan'), VoiceCommand.surfaces);
+    // An explicit read request outranks a scene word in the same sentence.
+    expect(parseCommand('bacakan tulisan di dinding'), VoiceCommand.text);
+    expect(parseCommand('ukur jarak ke penghalang'), VoiceCommand.distance);
+    expect(parseCommand('berhenti, ada penghalang'), VoiceCommand.stop);
     expect(parseCommand('keluarganya'), VoiceCommand.unknown);
     expect(parseCommand(''), VoiceCommand.unknown);
   });

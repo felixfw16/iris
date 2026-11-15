@@ -2,7 +2,7 @@
 
 A Flutter and Android visual assistant built as a research prototype for an undergraduate thesis. IRIS recognises objects, reads printed text and rupiah denominations, recognises family faces, and estimates distance, with Bahasa Indonesia speech output.
 
-**Version:** `0.5.0+5` · **Package:** `id.sahabatnetra.app` · **Platform:** Android 8.0+ (API 26), ARM64.
+**Version:** `0.5.0+5` · **Package:** `com.mfa.iris` · **Platform:** Android 8.0+ (API 26), ARM64.
 
 Test target: Redmi Note 13 5G, 8 GB RAM. The application starts in offline mode. On-device accuracy, latency, and accessibility testing is still required; see the [validation notes](VALIDATION.md).
 
@@ -21,6 +21,61 @@ Test target: Redmi Note 13 5G, 8 GB RAM. The application starts in offline mode.
 | Accessibility | Offline Bahasa Indonesia TTS, TalkBack labels, spoken guide, Ulangi, and Berhenti |
 
 Qwen receives a text transcript. Camera questions draw on detector and OCR results; the application does not yet send pixels directly to Qwen. The quality of Qwen's general answers is still experimental. There is no wake word, and no automatic session that reaches every feature without a button.
+
+## Feature checklist
+
+Every box is unchecked. A box is ticked only when that feature has been exercised on target
+hardware and the result recorded in [VALIDATION.md](VALIDATION.md). Source code existing is
+not a tick: nothing in this checklist has been built or run yet.
+
+### Android features
+
+- [ ] Object scan, 601 Open Images classes with left/front/right direction
+- [ ] Text reading, printed Latin OCR
+- [ ] Rupiah reading, numeric and spelled-out denomination match
+- [ ] Family face registration, five samples per profile, encrypted
+- [ ] Family face recognition
+- [ ] Distance estimation, three consistent readings across 0.5-5 m
+- [ ] Voice command, offline transcription with pause-based endpointing
+- [ ] Local SLM question answering, with object and OCR tools
+- [ ] Online photo description, user-supplied key and model
+- [ ] Offline Bahasa Indonesia speech output
+- [ ] Screen reader labels, spoken guide, Ulangi, and Berhenti
+
+### iOS parity
+
+- [ ] Xcode project generated and a first successful build
+- [ ] Camera preview and frame orientation correct on device
+- [ ] Voice output through the system speech synthesiser
+- [ ] Text reading through Apple Vision
+- [ ] Voice command input, with on-device recognition confirmed
+- [ ] Online photo description
+- [ ] API key storage in the Keychain
+- [ ] Object recognition, runtime and model bundled
+- [ ] Distance estimation, runtime and model bundled
+- [ ] Face embedding, runtime and model bundled
+- [ ] Local SLM question answering
+
+### iOS exploration
+
+- [ ] ARKit scene reconstruction mesh, with the device capability gate
+- [ ] Deterministic clear-path and obstacle alert that bypasses the model
+- [ ] Mesh surface classification narrated in Bahasa Indonesia
+- [ ] Seat detection, with an occupancy source beyond the mesh classification
+- [ ] On-device grounded question answering through a bundled SLM
+- [ ] Structured detector hints supplied to the model as grounding
+- [ ] Model refusal to answer beyond the supplied hints
+- [ ] Developer diagnostic overlay, excluded from the screen reader
+
+### Verification
+
+- [ ] `flutter analyze` clean
+- [ ] `flutter test` suite passing
+- [ ] Native Java checks executed
+- [ ] On-device accuracy measured per feature
+- [ ] On-device latency measured per feature
+- [ ] Accessibility audit on device with the screen reader
+- [ ] Battery and thermal behaviour under sustained scanning
 
 ## Installing and using
 

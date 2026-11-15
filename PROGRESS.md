@@ -1,6 +1,6 @@
 # IRIS 0.5.0 progress
 
-This document supersedes the 0.2.0-0.4.0 audits, which no longer reflect the current implementation. Source version: `0.5.0+5`, package `id.sahabatnetra.app`.
+This document supersedes the 0.2.0-0.4.0 audits, which no longer reflect the current implementation. Source version: `0.5.0+5`, package `com.mfa.iris`.
 
 ## Implemented
 

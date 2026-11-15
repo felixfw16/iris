@@ -1,4 +1,4 @@
-package id.sahabatnetra.app;
+package com.mfa.iris;
 
 /** Energy-based endpoint detector for 16 kHz PCM. This is not a speech classifier. */
 public final class VoiceEndpoint {

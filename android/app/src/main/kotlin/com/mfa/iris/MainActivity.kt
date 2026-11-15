@@ -1,4 +1,4 @@
-package id.sahabatnetra.app
+package com.mfa.iris
 
 import android.Manifest
 import android.content.Intent
@@ -62,12 +62,12 @@ class MainActivity : FlutterFragmentActivity() {
         gpt = GptService(store)
         qwen = QwenService(this, models) { message -> emit(mapOf("type" to "status", "message" to message)) }
         initialized = true
-        flutterEngine.platformViewsController.registry.registerViewFactory("id.sahabatnetra/camera", CameraFactory(this))
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "id.sahabatnetra/events").setStreamHandler(object : EventChannel.StreamHandler {
+        flutterEngine.platformViewsController.registry.registerViewFactory("com.mfa.iris/camera", CameraFactory(this))
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "com.mfa.iris/events").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) { sink = events }
             override fun onCancel(arguments: Any?) { sink = null }
         })
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "id.sahabatnetra/control").setMethodCallHandler(::handle)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.mfa.iris/control").setMethodCallHandler(::handle)
     }
     fun emit(event: Map<String, Any?>) { main.post { if (!isDestroyed) sink?.success(event) } }
     fun attachCamera(view: CameraView) { cameras.add(view); cameraView = view }

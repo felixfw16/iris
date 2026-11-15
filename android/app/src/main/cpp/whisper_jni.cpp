@@ -4,7 +4,7 @@
 #include <algorithm>
 #include "whisper.h"
 
-extern "C" JNIEXPORT jlong JNICALL Java_id_sahabatnetra_app_WhisperNative_init(JNIEnv *env, jobject, jstring path) {
+extern "C" JNIEXPORT jlong JNICALL Java_com_mfa_iris_WhisperNative_init(JNIEnv *env, jobject, jstring path) {
     const char *model_path = env->GetStringUTFChars(path, nullptr);
     auto params = whisper_context_default_params();
     params.use_gpu = false;
@@ -12,7 +12,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_id_sahabatnetra_app_WhisperNative_init(J
     env->ReleaseStringUTFChars(path, model_path);
     return reinterpret_cast<jlong>(ctx);
 }
-extern "C" JNIEXPORT jstring JNICALL Java_id_sahabatnetra_app_WhisperNative_transcribe(JNIEnv *env, jobject, jlong handle, jfloatArray samples) {
+extern "C" JNIEXPORT jstring JNICALL Java_com_mfa_iris_WhisperNative_transcribe(JNIEnv *env, jobject, jlong handle, jfloatArray samples) {
     auto *ctx = reinterpret_cast<whisper_context *>(handle);
     if (!ctx) return env->NewStringUTF("");
     auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
@@ -33,6 +33,6 @@ extern "C" JNIEXPORT jstring JNICALL Java_id_sahabatnetra_app_WhisperNative_tran
     if (result == 0) for (int i = 0; i < whisper_full_n_segments(ctx); ++i) text += whisper_full_get_segment_text(ctx, i);
     return env->NewStringUTF(text.c_str());
 }
-extern "C" JNIEXPORT void JNICALL Java_id_sahabatnetra_app_WhisperNative_free(JNIEnv *, jobject, jlong handle) {
+extern "C" JNIEXPORT void JNICALL Java_com_mfa_iris_WhisperNative_free(JNIEnv *, jobject, jlong handle) {
     if (handle) whisper_free(reinterpret_cast<whisper_context *>(handle));
 }

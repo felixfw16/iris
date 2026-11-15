@@ -24,6 +24,13 @@ const usageGuide = 'Selamat datang di IRIS. '
     'lalu membacakan jawaban. Tanyakan di depan saya ada apa untuk memeriksa objek melalui kamera, '
     'atau bacakan tulisan untuk membaca teks. Aktifkan Mode berpikir lebih lama untuk pertanyaan yang membutuhkan penalaran; '
     'matikan agar jawaban lebih cepat dan singkat.\n\n'
+    'Pada perangkat yang mendukung pemetaan ruang, tersedia tiga kontrol tambahan. '
+    'Periksa jalur mengukur jarak ke penghalang terdekat tepat di depan Anda '
+    'langsung dari sensor, tanpa melalui model. '
+    'Kenali permukaan membacakan dinding, lantai, pintu, dan jendela di sekeliling. '
+    'Cari tempat duduk menyebutkan tempat duduk terdekat beserta perkiraan jaraknya, '
+    'dan memeriksa keterisiannya melalui kamera. '
+    'Periksa selalu dengan tangan sebelum duduk.\n\n'
     'Ulangi membacakan hasil terakhir. Berhenti menghentikan pemindaian, '
     'rekaman, dan pembacaan suara.\n\n'
     'Jelaskan foto memerlukan pengaturan online dan mengirim satu foto. '
@@ -41,6 +48,9 @@ enum VoiceCommand {
   outdoor,
   distance,
   rupiah,
+  path,
+  surfaces,
+  seat,
   unknown
 }
 
@@ -57,6 +67,16 @@ VoiceCommand parseCommand(String speech) {
     return VoiceCommand.text;
   if (words.contains('keluarga') || words.contains('wajah'))
     return VoiceCommand.family;
+  if (words.contains('jalur') ||
+      words.contains('jalan') ||
+      words.contains('penghalang') ||
+      words.contains('halangan')) return VoiceCommand.path;
+  if (words.contains('duduk') ||
+      words.contains('kursi') ||
+      words.contains('bangku')) return VoiceCommand.seat;
+  if (words.contains('permukaan') ||
+      words.contains('dinding') ||
+      words.contains('lantai')) return VoiceCommand.surfaces;
   if (words.contains('jelaskan') || words.contains('deskripsi'))
     return VoiceCommand.describe;
   if (words.contains('outdoor') || s.contains('luar ruangan'))
