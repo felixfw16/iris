@@ -157,7 +157,10 @@ class GemmaService(
 
     private fun clean(text: String) = text.replace(Regex("[*#`]"), "").replace(Regex("^json\\s*", RegexOption.IGNORE_CASE), "").trim().take(1200)
 
-    private fun prepare(): Engine {
+    /** Loads the engine ahead of a question (about 8 s on GPU), e.g. while the user is still speaking. */
+    fun warm() { runCatching { prepare() }.onFailure { android.util.Log.w("IRIS", "Gemma warm-up failed", it) } }
+
+    @Synchronized private fun prepare(): Engine {
         engine?.let { return it }
         val memory = ActivityManager.MemoryInfo().also { (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it) }
         // Gemma 4 E2B needs ~0.7 GB (GPU) to ~1.7 GB (CPU) of RAM; below 6 GB phones the app is killed.
@@ -184,6 +187,14 @@ class GemmaService(
         }
         throw failure ?: IllegalStateException("Gemma tidak dapat dimuat.")
     }
+
+    /** One text-only turn (no image prefill, so a few seconds); used by [IrisAgent] to plan and to read OCR text. */
+    fun ask(instruction: String, text: String, maxTokens: Int, isCurrent: () -> Boolean): String =
+        generate(instruction, listOf(Content.Text(text)), maxTokens, isCurrent)
+
+    /** One image + text turn with its own instruction; used by [IrisAgent]. */
+    fun look(instruction: String, image: ByteArray, text: String, maxTokens: Int, isCurrent: () -> Boolean): String =
+        generate(instruction, listOf(Content.ImageBytes(image), Content.Text(text)), maxTokens, isCurrent)
 
     private fun generate(instruction: String, contents: List<Content>, maxTokens: Int, isCurrent: () -> Boolean): String {
         check(isCurrent()) { "Permintaan dibatalkan." }

@@ -45,7 +45,14 @@ android {
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     androidResources { noCompress += listOf("tflite", "onnx", "bin", "litertlm") }
-    packaging { jniLibs { pickFirsts += "**/libc++_shared.so" } }
+    packaging {
+        jniLibs {
+            pickFirsts += "**/libc++_shared.so"
+            // abiFilters alone kept the plugins' x86_64 and armeabi-v7a libraries (~105 MB); IRIS needs
+            // a 64-bit ARM phone anyway (Gemma 4, ARCore Depth).
+            excludes += listOf("lib/x86_64/**", "lib/x86/**", "lib/armeabi-v7a/**")
+        }
+    }
 }
 
 kotlin {
@@ -81,7 +88,7 @@ val verifyModelAssets by tasks.registering {
         check(manifestFile.isFile) { "Run scripts/prepare_models.py before building the complete APK." }
         @Suppress("UNCHECKED_CAST")
         val manifest = groovy.json.JsonSlurper().parse(manifestFile) as Map<String, Map<String, Any>>
-        for (id in listOf("objects", "objectLabels", "face", "speech", "tips")) {
+        for (id in listOf("objects", "objectLabels", "face", "speech", "agentWorld", "agentVocab", "agentVocabNames")) {
             val entry = checkNotNull(manifest[id]) { "Missing model manifest entry: $id" }
             val modelFile = modelDirectory.resolve(entry["file"] as String)
             check(modelFile.isFile) { "Missing model asset: $id" }

@@ -6,16 +6,16 @@ const usageGuide = 'Selamat datang di IRIS, pemandu suara Anda. '
     'Ucapkan pandu saya jalan untuk mendengar arahan jalan terus-menerus: '
     'lurus, geser ke kiri atau kanan, atau berhenti saat ada halangan dekat. '
     'IRIS juga memperingatkan benda berbahaya seperti kaca, tangga, atau lantai basah.\n\n'
-    'Tanyakan apa saja tentang sekitar, misalnya di depan saya ada apa, '
-    'atau seberapa jauh pintunya. IRIS menyebut benda, arah, dan jaraknya.\n\n'
-    'Tanyakan ada kursi kosong untuk mencari tempat duduk. '
-    'Ucapkan bacakan tulisan untuk membaca teks, ini uang berapa untuk membaca rupiah, '
+    'Ketuk tombol Ambil foto atau ucapkan ambil foto, lalu tanyakan apa saja tentang foto itu: '
+    'di depan saya ada apa, ada berapa orang, ini uang berapa, ini obat apa, bacakan tulisan, '
+    'baju ini warna apa, di mana kursi, atau aman nggak jalan lurus. Tanpa foto, IRIS memakai kamera saat itu.\n\n'
+    'Tanyakan ada kursi kosong untuk mencari tempat duduk, '
     'atau siapa ini untuk mengenali keluarga yang sudah didaftarkan. '
     'Ucapkan ulangi untuk mendengar jawaban terakhir.\n\n'
     'Jarak adalah perkiraan kamera dan tidak menggantikan tongkat atau pendamping.';
 
-/// What a spoken request asks for. Anything not listed goes to the Gemma guide.
-enum Request { walk, stop, repeat, seat, text, rupiah, family, describe, help, guide }
+/// What a spoken request asks for. Anything not listed goes to the IRIS agent (Gemma 4 + tools).
+enum Request { walk, stop, repeat, seat, family, describe, photo, help, agent }
 
 Request parseRequest(String speech) {
   final s = speech.toLowerCase().replaceAll(RegExp(r'[^a-z\s]'), ' ').trim();
@@ -30,12 +30,13 @@ Request parseRequest(String speech) {
       s.contains('lanjut jalan') ||
       s.contains('pandu jalan') ||
       any(['navigasi'])) return Request.walk;
-  if (s.contains('kursi kosong') || s.contains('tempat duduk') || any(['duduk']))
-    return Request.seat;
-  if (any(['rupiah', 'uang'])) return Request.rupiah;
-  if (any(['tulisan', 'teks', 'bacakan', 'baca'])) return Request.text;
+  // Take the picture first, then ask about it.
+  if (s.contains('ambil foto') || s.contains('foto dulu') || s.contains('foto baru') || any(['potret', 'jepret']))
+    return Request.photo;
+  if (s.contains('kursi kosong') || s.contains('tempat duduk')) return Request.seat;
   if (any(['keluarga', 'wajah', 'siapa'])) return Request.family;
-  if (s.contains('jelaskan foto') || any(['deskripsi', 'gpt']))
-    return Request.describe;
-  return Request.guide;
+  if (s.contains('jelaskan foto') || any(['gpt'])) return Request.describe;
+  // Money, medicine, reading, light, hazards, counting, colours, finding things, the scene and any
+  // other question: the agent routes it (demo/deteksi/agent.py, IrisAgent.kt).
+  return Request.agent;
 }

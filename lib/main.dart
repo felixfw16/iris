@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'domain.dart';
 import 'native_bridge.dart';
-import 'rupiah.dart';
 
 // Any orientation: a tablet is usually held landscape. Locked to portrait, MIUI showed IRIS as
 // a narrow column whose preview hid the sides of the frame that walking mode still measured
@@ -72,6 +71,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _depthSource = '';
   // Live ARCore video while walking (ARCore owns the camera then), rotated upright on screen.
   Uint8List? _frame;
+  /// The photo taken with "Ambil foto"; questions are about it until the next one (native keeps 2 min).
+  Uint8List? _photo;
+  List<String> _steps = const [];
+  String _stepsTitle = '';
   int _frameTurns = 1;
   List<double> _sectors = const [];
   bool _online = false, _cameraAllowed = false, _greeted = false;
@@ -329,30 +332,63 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return;
       case Request.seat:
         await answer(() => _native.call<String>('findSeats'));
-      case Request.text:
-        await answer(() => _native.call<String>('readText'));
-      case Request.rupiah:
-        await answer(() async =>
-            narrateRupiah(await _native.call<String>('readText') ?? ''));
       case Request.family:
         await answer(() => _native.call<String>('recognizeFamily'));
       case Request.describe when _online:
         await answer(() =>
             _native.call<String>('describePhoto', {'online': _online}));
+      case Request.photo:
+        setState(() => _phase = Phase.idle);
+        await _capture();
+        return;
       case Request.describe:
-      case Request.guide:
+      case Request.agent:
         if (_status['gemmaReady'] != true) {
           setState(() => _phase = Phase.idle);
-          await _say('Pemandu belum siap karena Gemma 4 belum diunduh. '
+          await _say('Gemma 4 belum diunduh. '
               'Minta pendamping membuka Pengaturan lalu memilih Unduh Gemma 4.');
           return;
         }
-        await answer(
-            () => _native.call<String>('guide', {'question': heard}));
+        final reply = await _native.call<Map<Object?, Object?>>(
+            'agent', {'question': heard});
+        if (!mounted || generation != _generation || reply == null) return;
+        final spoken = reply['answer'] as String? ?? '';
+        setState(() {
+          _phase = Phase.idle;
+          _steps = [
+            for (final step in (reply['steps'] as List<Object?>? ?? const []))
+              '$step'
+          ];
+          _stepsTitle = reply['timings'] as String? ?? '';
+          if (reply['photo'] != true) _photo = null;
+        });
+        _lastNarration = spoken;
+        // The answer is spoken; the agent's steps and timings stay on screen for the evaluation.
+        _show(spoken);
+        try {
+          await _native.speak(spoken);
+        } on PlatformException catch (_) {}
+        unawaited(_refresh());
     }
     // A question asked while walking should not end the walk.
     if (resumeWalk && mounted && generation == _generation && !_walking)
       await _startWalk();
+  }
+
+  Future<void> _capture() async {
+    try {
+      final reply = await _native.call<Map<Object?, Object?>>('capturePhoto');
+      final bytes = reply?['jpeg'];
+      if (!mounted) return;
+      setState(() {
+        _photo = bytes is Uint8List ? bytes : null;
+        _steps = const [];
+        _stepsTitle = '';
+      });
+      await _say('Foto diambil. Silakan bertanya tentang foto ini.');
+    } on PlatformException catch (error) {
+      await _say(error.message ?? 'Foto belum dapat diambil.');
+    }
   }
 
   Future<void> _settings() async {
@@ -516,6 +552,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(color: Colors.white70, fontSize: 15)),
+                  // What the agent did for the last answer: who worked, on what, how long.
+                  if (_stepsTitle.isNotEmpty)
+                    ExcludeSemantics(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(_stepsTitle,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: mono.copyWith(color: _cyan)),
+                          for (final step in _steps.take(8))
+                            Text('· $step',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: mono.copyWith(fontSize: 11.5, color: Colors.white70)),
+                        ]),
+                      ),
+                    ),
                   const SizedBox(height: 4),
                   ExcludeSemantics(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -528,6 +582,59 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ]),
                   ),
                 ]),
+          ),
+        ),
+        // Take the photo first, then ask about it.
+        Positioned(
+          left: 24,
+          right: 24,
+          bottom: MediaQuery.paddingOf(context).bottom + 108,
+          child: Semantics(
+            button: true,
+            label: _photo == null
+                ? 'Ambil foto, lalu tanyakan sesuatu tentang foto itu'
+                : 'Foto sudah diambil. Ketuk untuk mengambil foto baru. Tekan lama untuk menghapus.',
+            child: GestureDetector(
+              key: const Key('take-photo'),
+              onTap: _walking || talking ? null : _capture,
+              onLongPress: _photo == null
+                  ? null
+                  : () async {
+                      await _native.call<void>('clearPhoto');
+                      setState(() => _photo = null);
+                      await _say('Foto dihapus. Pertanyaan berikutnya memakai kamera.');
+                    },
+              child: Container(
+                height: 64,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                    color: Colors.white12,
+                    border: Border.all(color: Colors.white38, width: 1.5),
+                    borderRadius: BorderRadius.circular(32)),
+                child: ExcludeSemantics(
+                  child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    if (_photo != null)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.memory(_photo!, height: 46, width: 62, fit: BoxFit.cover)),
+                      )
+                    else
+                      const Padding(
+                        padding: EdgeInsets.only(right: 10),
+                        child: Icon(Icons.photo_camera_rounded, color: Colors.white, size: 28),
+                      ),
+                    Flexible(
+                      child: Text(_photo == null ? 'Ambil foto' : 'Foto siap — tanyakan',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700)),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
           ),
         ),
         // Hold to talk.
@@ -624,8 +731,18 @@ class _SettingsPageState extends State<SettingsPage> {
         body: ListView(padding: const EdgeInsets.all(20), children: [
           const Text('Kesiapan offline',
               style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(widget.status['arDepth'] == true
+                  ? Icons.check_circle_outline
+                  : Icons.info_outline),
+              title: const Text('Jarak dan arahan jalan (ARCore Depth)'),
+              subtitle: Text(widget.status['arDepth'] == true
+                  ? 'Perangkat mendukung pengukuran jarak'
+                  : 'Perangkat tidak mendukung ARCore Depth: hanya arah, tanpa jarak meter')),
           for (final name in {
-            'tips': 'Jarak dan arahan jalan (TIPSv2)',
+            'objects': 'Deteksi benda saat berjalan (YOLOv8n)',
+            'agentWorld': 'Deteksi benda untuk pertanyaan (YOLO-World)',
             'face': 'Pengenalan keluarga',
             'speech': 'Pengenal suara cadangan (Whisper)'
           }.entries)
@@ -710,28 +827,6 @@ class _SettingsPageState extends State<SettingsPage> {
                               },
                               child: const Text('Hapus model Gemma dari HP')),
                       ])),
-          const SizedBox(height: 24),
-          const Text('Kalibrasi jarak',
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          Text('Berdiri tepat 2 meter dari dinding datar, pegang tablet tegak '
-              'menghadap dinding, lalu tekan tombol. Faktor saat ini: '
-              '${((widget.status['depthScale'] as num?) ?? 1).toStringAsFixed(2)}.'),
-          const SizedBox(height: 12),
-          OutlinedButton.icon(
-              onPressed: () async {
-                setState(() => _notice = 'Mengukur dinding…');
-                try {
-                  final text = await widget.native
-                      .call<String>('calibrateDepth', {'meters': 2.0});
-                  if (mounted) setState(() => _notice = text ?? 'Kalibrasi selesai.');
-                } on PlatformException catch (e) {
-                  if (mounted)
-                    setState(() => _notice = e.message ?? 'Kalibrasi gagal.');
-                }
-              },
-              icon: const Icon(Icons.straighten),
-              label: const Text('Kalibrasi pada jarak 2 meter')),
           const SizedBox(height: 24),
           const Text('Wajah keluarga',
               style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),

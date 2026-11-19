@@ -30,8 +30,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : FlutterFragmentActivity() {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    // TIPSv2 depth runs here (CPU) while Gemma reads the same photo on the GPU.
-    private val depthWorker = Executors.newSingleThreadExecutor()
     // Walking mode: the depth loop and the slower Gemma hazard check run side by side.
     private val walker = Executors.newSingleThreadExecutor()
     private val scout = Executors.newSingleThreadExecutor()
@@ -43,7 +41,6 @@ class MainActivity : FlutterFragmentActivity() {
     private var sink: EventChannel.EventSink? = null
     private lateinit var store: SecureStore
     private lateinit var models: ModelFiles
-    private lateinit var tips: TipsDepth
     private lateinit var objects: ObjectVision
     private lateinit var ar: ArDepth
     private val beep = ProximityBeep()
@@ -55,11 +52,22 @@ class MainActivity : FlutterFragmentActivity() {
     private lateinit var gpt: GptService
     private lateinit var gemmaModel: GemmaModel
     private lateinit var gemma: GemmaService
+    private lateinit var agent: IrisAgent
+    private val photoLock = Any()
+    private var heldPhoto: Bitmap? = null
+    private var heldAt = 0L
     private lateinit var metrics: Metrics
     private val ocr by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     var cameraView: CameraView? = null
     /** Horizontal field of view of the latest upright frame, set by [CameraView]. */
     @Volatile var fieldOfView = 66f
+    /** True while [walk] holds ARCore or the camera; a single ARCore photo waits for it to let go. */
+    @Volatile private var walkActive = false
+    private companion object {
+        const val NO_DEPTH = "YOLO saja (tanpa ARCore Depth)"
+        /** Path cue when nothing measured the way ahead: never "lurus" or "aman" without depth. */
+        val UNMEASURED = PathGuide.Cue(PathGuide.CAUTION, "jarak belum terukur, periksa dengan tongkat.", DoubleArray(5) { PathGuide.FAR })
+    }
     private val cameras = ArrayList<CameraView>()
     private val frameLock = Any()
     private var frame: Bitmap? = null
@@ -75,17 +83,23 @@ class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         store = SecureStore(this); models = ModelFiles(this); metrics = Metrics(this)
-        tips = TipsDepth(models); objects = ObjectVision(models); ar = ArDepth(this); faces = FaceVision(models, store)
-        tips.scale = getSharedPreferences("calibration", MODE_PRIVATE).getFloat("depthScale", 1f)
+        objects = ObjectVision(models); ar = ArDepth(this); faces = FaceVision(models, store)
         speech = SpeechService(this, models) { message -> emit(mapOf("type" to "status", "message" to message)) }
         gpt = GptService(store)
         gemmaModel = GemmaModel(this)
         gemma = GemmaService(this, gemmaModel) { message -> emit(mapOf("type" to "status", "message" to message)) }
+        agent = IrisAgent(models, gemma) { bitmap, rotation ->
+            Tasks.await(ocr.process(InputImage.fromBitmap(bitmap, rotation)), 15, TimeUnit.SECONDS)
+                .textBlocks.flatMap { block -> block.lines.map { it.text.trim() } }.filter { it.isNotEmpty() }
+        }
         initialized = true
-        // Warm up the depth model so the first walking cue does not pay for session creation.
         // Gemma (2.6 GB) stays lazy to keep RAM free until the first question.
-        depthWorker.execute { runCatching { if (models.status()["tips"] == true) tips.prepare() } }
         worker.execute { runCatching { if (models.status()["objects"] == true) objects.prepare() } }
+        // Detector timing for the thesis, only when started from adb with --ez benchmark true.
+        if (intent?.getBooleanExtra("benchmark", false) == true) Thread {
+            Thread.sleep(8000) // let the start-up warm-ups finish first
+            runCatching { DetectorBenchmark.run(this, models) }.onFailure { android.util.Log.e("IRIS", "Bench gagal", it) }
+        }.start()
         flutterEngine.platformViewsController.registry.registerViewFactory("id.sahabatnetra/camera", CameraFactory(this))
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "id.sahabatnetra/events").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) { sink = events }
@@ -104,7 +118,7 @@ class MainActivity : FlutterFragmentActivity() {
         try {
             when (call.method) {
                 "status" -> { speech.refreshVoice(); result.success(mapOf("models" to models.status(), "ttsReady" to speech.ready, "cameraPermission" to permission(Manifest.permission.CAMERA), "hasApiKey" to (store.get("api_key")?.isNotBlank() == true), "gptModel" to (store.get("gpt_model") ?: ""),
-                    "gemmaReady" to gemmaModel.ready(), "gemmaBytes" to gemmaModel.downloadedBytes(), "gemmaTotal" to GemmaModel.SIZE, "gemmaDownloading" to downloading.get(), "gemmaBackend" to gemma.backend, "depthScale" to tips.scale.toDouble(), "walking" to walking)) }
+                    "gemmaReady" to gemmaModel.ready(), "gemmaBytes" to gemmaModel.downloadedBytes(), "gemmaTotal" to GemmaModel.SIZE, "gemmaDownloading" to downloading.get(), "gemmaBackend" to gemma.backend, "arDepth" to ar.supported(), "walking" to walking)) }
                 "requestCamera" -> {
                     if (permission(Manifest.permission.CAMERA)) { cameraView?.bind(); result.success(true) }
                     else if (cameraPermissionResult != null) result.error("busy", "Permintaan izin kamera sedang berjalan.", null)
@@ -122,6 +136,8 @@ class MainActivity : FlutterFragmentActivity() {
                 "listen" -> {
                     check(permission(Manifest.permission.RECORD_AUDIO)) { "Aktifkan izin mikrofon terlebih dahulu." }
                     val token = generation
+                    // Load Gemma while the user speaks, so the answer does not wait for it afterwards.
+                    if (gemmaModel.file.length() == GemmaModel.SIZE) Thread({ gemma.warm() }, "gemma-warm").start()
                     runTask(result, "speech") { speech.listen { token == generation } }
                 }
                 "readText" -> runTask(result, "ocr") {
@@ -132,25 +148,20 @@ class MainActivity : FlutterFragmentActivity() {
                     } finally { image.recycle() }
                 }
                 "recognizeFamily" -> runTask(result, "family") { val image = snapshot(); try { faces.recognize(image) } finally { image.recycle() } }
-                "findSeats" -> runTask(result, "seats") {
-                    val image = snapshot()
-                    val width = image.width; val height = image.height
-                    val items = try {
-                        val map = tips.infer(image)
-                        detect(image, vision) { _, box -> tips.sample(map, box, width, height) }
-                    } finally { image.recycle() }
-                    SceneReport.emptySeats(items, fieldOfView.toDouble())
-                }
-                "calibrateDepth" -> {
-                    val meters = call.argument<Double>("meters") ?: 2.0
-                    runTask(result, "calibrate") {
-                        // Three frames a moment apart; the companion holds the tablet facing a wall.
-                        val images = (0 until 3).map { snapshot().also { Thread.sleep(300) } }
-                        val factor = try { tips.calibrate(images, meters) } finally { images.forEach { it.recycle() } }
-                        tips.scale = factor
-                        getSharedPreferences("calibration", MODE_PRIVATE).edit().putFloat("depthScale", factor).apply()
-                        android.util.Log.i("IRIS", "Depth calibrated at $meters m: scale $factor")
-                        "Kalibrasi selesai. Faktor jarak ${"%.2f".format(factor)}."
+                "findSeats" -> {
+                    val token = generation
+                    runTask(result, "seats") {
+                        val frame = arPhoto(token)
+                        val image = frame?.image ?: snapshot()
+                        val width = image.width; val height = image.height
+                        val focal = Pinhole.focal(width, fieldOfView.toDouble())
+                        val items = try {
+                            detect(image, vision) { label, box ->
+                                frame?.let { arSample(it, box, width, height) }
+                                    ?: Pinhole.distance(label, box.top.toDouble(), box.bottom.toDouble(), height, focal)?.toFloat()
+                            }
+                        } finally { image.recycle() }
+                        SceneReport.emptySeats(items, fieldOfView.toDouble())
                     }
                 }
                 "describePhoto" -> runTask(result, "gpt") { val image = snapshot(); try { gpt.describe(image, call.argument<Boolean>("online") == true) } finally { image.recycle() } }
@@ -170,9 +181,39 @@ class MainActivity : FlutterFragmentActivity() {
                         }) { token == generation }
                     }
                 }
+                "capturePhoto" -> runTask(result, "photo") {
+                    // The user takes the picture first, then asks: every question until the next capture
+                    // (or two minutes) is about this frozen photo, not whatever the camera sees by then.
+                    val image = snapshot()
+                    synchronized(photoLock) { heldPhoto?.recycle(); heldPhoto = image; heldAt = System.currentTimeMillis() }
+                    android.util.Log.i("IRIS", "Photo held ${image.width}x${image.height}")
+                    mapOf("jpeg" to jpeg(image))
+                }
+                "clearPhoto" -> { synchronized(photoLock) { heldPhoto?.recycle(); heldPhoto = null }; result.success(null) }
+                "agent" -> {
+                    check(gemmaModel.file.length() == GemmaModel.SIZE) { "Model Gemma belum diunduh. Minta pendamping membuka Pengaturan lalu mengunduh Gemma 4." }
+                    val question = call.argument<String>("question")?.trim().orEmpty()
+                    val token = generation
+                    runTask(result, "agent") {
+                        val held = synchronized(photoLock) {
+                            heldPhoto?.takeIf { System.currentTimeMillis() - heldAt < 120_000 && !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, false)
+                        }
+                        val image = held ?: snapshot()
+                        val done = try {
+                            agent.run(image, question, { step ->
+                                emit(mapOf("type" to "status", "generation" to token, "message" to "${step.who}: ${step.what}"))
+                            }) { token == generation }
+                        } finally { image.recycle() }
+                        // Per-step latency into the metrics CSV, for the thesis evaluation.
+                        done.steps.forEach { runCatching { metrics.record("agent:${it.who}:${it.what.take(40)}", it.ms, true) } }
+                        runCatching { metrics.record("agent:total:${done.route}", done.totalMs, true) }
+                        mapOf("answer" to done.answer, "timings" to done.timings(), "route" to done.route,
+                            "steps" to done.steps.map { "${it.who} — ${it.what} (${"%.1f".format(it.ms / 1000.0)} s): ${it.result.take(160)}" },
+                            "photo" to (held != null))
+                    }
+                }
                 "startWalk" -> {
                     check(permission(Manifest.permission.CAMERA)) { "Izin kamera diperlukan." }
-                    check(models.status()["tips"] == true) { "Model kedalaman belum dipasang dalam APK." }
                     generation = call.argument<Int>("generation") ?: generation + 1
                     val token = generation
                     walking = true; result.success(null); haptic(60)
@@ -242,10 +283,6 @@ class MainActivity : FlutterFragmentActivity() {
             } finally { busy.set(false); runCatching { metrics.record(task, System.currentTimeMillis() - started, success) } }
         }
     }
-    /** Latest TIPSv2 depth map from walking mode: when and facing where its photo was taken. */
-    private class DepthSnapshot(val map: FloatArray, val width: Int, val height: Int, val capturedAt: Long, val yaw: Double,
-                                val tilt: Double, val cue: PathGuide.Cue)
-    @Volatile private var latestDepth: DepthSnapshot? = null
     /** Heading in degrees from the game rotation vector; NaN until the sensor reports. */
     @Volatile private var yaw = Double.NaN
     /** Camera elevation in degrees (0 = horizon, -90 = floor) from the same sensor; see [Posture]. */
@@ -261,36 +298,24 @@ class MainActivity : FlutterFragmentActivity() {
         override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
     }
     /**
-     * A TIPSv2 map takes ~5 s on the tablet, so it always shows an older view. It is still valid
-     * while the user faces the same way (within 12 degrees) and the photo is under 7 s old.
-     */
-    private fun stillValid(depth: DepthSnapshot): Boolean {
-        if (System.currentTimeMillis() - depth.capturedAt > 7000) return false
-        if (!Posture.sameTilt(depth.tilt, tilt)) return false
-        if (yaw.isNaN() || depth.yaw.isNaN()) return true
-        val turn = Math.abs(((yaw - depth.yaw + 540) % 360) - 180)
-        return turn < 12
-    }
-
-    /**
      * Walking mode, a deterministic safety path with no LLM:
-     * - ARCore Depth (real-time, floor removed with the camera pose) gives walls and obstacles;
-     *   it replaces TIPSv2, which took ~5 s per map. TIPSv2 stays only as the fallback when
-     *   ARCore is missing or gives no depth within 8 s.
+     * - ARCore Depth (real-time, floor removed with the camera pose) gives walls and obstacles.
+     *   It replaced TIPSv2 (~5 s per map, 170 MB). Without ARCore Depth, or with no depth within
+     *   8 s, walking goes on with the camera alone: YOLOv8n objects measured by the pinhole
+     *   estimate (box height), so walls and unknown things are not measured.
      * - YOLOv8n on every frame names objects; their distance comes from ARCore depth, otherwise
-     *   from the pinhole estimate (box height).
+     *   from the pinhole estimate.
      * - Gemma describes the surroundings every 20 s.
      */
     private fun walk(token: Int) {
         val checking = AtomicBoolean(false)
-        val depthBusy = AtomicBoolean(false)
         var failures = 0
         var lastLevel = PathGuide.CLEAR
         val history = ArrayDeque<DoubleArray>()
         // Gemma shares the GPU with the screen: one look around every 20 s keeps the UI smooth.
         var aroundAt = 0L
         var postureHintAt = 0L
-        latestDepth = null
+        walkActive = true
         var useAr = ar.supported()
         if (useAr) {
             onMain { cameraView?.release() }
@@ -300,14 +325,14 @@ class MainActivity : FlutterFragmentActivity() {
                     if (walking && token == generation) emit(mapOf("type" to "preview", "generation" to token, "jpeg" to bytes, "rotation" to turn))
                 }
             } catch (error: Throwable) {
-                android.util.Log.w("IRIS", "ARCore unavailable, using TIPSv2", error)
+                android.util.Log.w("IRIS", "ARCore unavailable, camera only", error)
                 useAr = false; onMain { cameraView?.bind() }
             }
         }
         var arDepthSeen = false
         val announcer = Announcer()
         val arStarted = System.currentTimeMillis()
-        var source = if (useAr) "YOLO + ARCore Depth" else "YOLO + TIPSv2"
+        var source = if (useAr) "YOLO + ARCore Depth" else NO_DEPTH
         emit(mapOf("type" to "depthSource", "generation" to token, "source" to source))
         while (walking && token == generation) {
             val started = System.currentTimeMillis(); var success = false
@@ -334,11 +359,11 @@ class MainActivity : FlutterFragmentActivity() {
                     arFrame = ar.capture()
                     if (arFrame == null) {
                         // ARCore gives no depth until the phone has moved a little. Never leave the
-                        // walker without cues: after 8 s fall back to TIPSv2 on the normal camera.
+                        // walker without cues: after 8 s go on with the normal camera and YOLO alone.
                         if (!arDepthSeen && System.currentTimeMillis() - arStarted > 8000) {
-                            android.util.Log.w("IRIS", "ARCore depth unavailable after 8 s, falling back to TIPSv2")
+                            android.util.Log.w("IRIS", "ARCore depth unavailable after 8 s, camera only")
                             ar.onPreview = null; runCatching { ar.stop() }; onMain { cameraView?.bind() }
-                            useAr = false; source = "YOLO + TIPSv2"
+                            useAr = false; source = NO_DEPTH
                             emit(mapOf("type" to "depthSource", "generation" to token, "source" to source))
                             Thread.sleep(800) // let CameraX deliver a fresh frame
                         } else Thread.sleep(100)
@@ -349,36 +374,21 @@ class MainActivity : FlutterFragmentActivity() {
                 val arNow = arFrame
                 val image = arNow?.image ?: snapshot()
                 val width = image.width; val height = image.height
-                // A TIPSv2 map is only worth 5 s of CPU when ARCore is off and the camera looks ahead.
-                if (arNow == null && posture == Posture.LEVEL && depthBusy.compareAndSet(false, true)) {
-                    val copy = image.copy(Bitmap.Config.ARGB_8888, false)
-                    val capturedAt = System.currentTimeMillis(); val capturedYaw = yaw; val capturedTilt = tilt
-                    depthWorker.execute {
-                        try {
-                            val map = tips.infer(copy)
-                            if (walking && token == generation) latestDepth = DepthSnapshot(map, width, height, capturedAt, capturedYaw, capturedTilt, tips.cue(map))
-                        } catch (error: Throwable) { android.util.Log.w("IRIS", "Walking depth failed", error) }
-                        finally { copy.recycle(); depthBusy.set(false) }
-                    }
-                }
-                // Tilted down: the depth map's obstacle band is floor; only named objects count.
-                val depth = latestDepth?.takeIf { arNow == null && posture == Posture.LEVEL && stillValid(it) && it.width == width && it.height == height }
                 val focal = Pinhole.focal(width, fieldOfView.toDouble())
                 val items = SceneReport.relevant(detect(image, walkVision) { label, box ->
                     arNow?.let { arSample(it, box, width, height) }
-                        ?: depth?.let { tips.sample(it.map, box, width, height) }
                         ?: Pinhole.distance(label, box.top.toDouble(), box.bottom.toDouble(), height, focal)?.toFloat()
                 })
-                // Sector clearance: TIPSv2 for walls and unknown things (when fresh), tightened by
-                // every measured object in that sector; the median of three frames removes flicker.
-                // ARCore's obstacle map has the floor removed, so the whole frame may hold obstacles.
+                // Sector clearance: ARCore's obstacle map (floor removed, so the whole frame may hold
+                // obstacles), tightened by every measured object in that sector; the median of three
+                // frames removes flicker. Camera only: the measured objects alone.
                 val clearance = arNow?.let { PathGuide.cue(it.obstacles, it.depthWidth, it.depthHeight, .05, .95).meters.copyOf() }
-                    ?: depth?.cue?.meters?.copyOf() ?: DoubleArray(5) { PathGuide.FAR }
+                    ?: DoubleArray(5) { PathGuide.FAR }
                 for (item in items) item.meters?.let { meters ->
                     val sector = ((item.left + item.right) / 2 * 5).toInt().coerceIn(0, 4)
                     clearance[sector] = minOf(clearance[sector], meters)
                 }
-                val measured = arNow != null || depth != null || items.any { it.meters != null }
+                val measured = arNow != null || items.any { it.meters != null }
                 if (!measured && posture == Posture.TILTED && System.currentTimeMillis() - postureHintAt > 8000 && walking && token == generation) {
                     postureHintAt = System.currentTimeMillis()
                     emit(mapOf("type" to "walk", "generation" to token, "level" to PathGuide.CLEAR, "posture" to "tilted",
@@ -395,7 +405,7 @@ class MainActivity : FlutterFragmentActivity() {
                     } else lastLevel = cue.level
                     val text = SceneReport.walkCue(cue, items, fieldOfView.toDouble())
                     val level = if (text.startsWith("Awas")) maxOf(cue.level, PathGuide.CAUTION) else cue.level
-                    android.util.Log.i("IRIS", "Walk cue $source ${System.currentTimeMillis() - started} ms depth=${arNow != null || depth != null} level=$level " +
+                    android.util.Log.i("IRIS", "Walk cue $source ${System.currentTimeMillis() - started} ms depth=${arNow != null} level=$level " +
                         "sectors=${median.joinToString { "%.1f".format(it) }} items=${items.map { "${it.label}:${it.meters}" }}: $text")
                     if (walking && token == generation) {
                         // Beep every frame (instant). Speech only at announcement points: at the start,
@@ -415,7 +425,7 @@ class MainActivity : FlutterFragmentActivity() {
                     aroundAt = System.currentTimeMillis()
                     val photo = try { jpeg(image) } catch (error: Throwable) { checking.set(false); throw error }
                     val scene = GemmaService.Scene(photo, width, height, fieldOfView,
-                        { boxes -> boxes.map { box -> arNow?.let { arSample(it, box, width, height) } ?: depth?.let { tips.sample(it.map, box, width, height) } } },
+                        { boxes -> boxes.map { box -> arNow?.let { arSample(it, box, width, height) } } },
                         { PathGuide.decide(clearance) })
                     scout.execute {
                         try {
@@ -441,9 +451,9 @@ class MainActivity : FlutterFragmentActivity() {
             val rest = 400 - (System.currentTimeMillis() - started)
             if (rest > 0) Thread.sleep(rest)
         }
-        latestDepth = null
         ar.onPreview = null
         if (useAr) { runCatching { ar.stop() }; onMain { cameraView?.bind() } }
+        walkActive = false
     }
     /** Distance for a box (upright frame pixels) from ARCore depth: median of the box centre 40%. */
     private fun arSample(frame: ArDepth.Frame, box: RectF, width: Int, height: Int): Float? {
@@ -471,24 +481,55 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
     /**
-     * One photo for Gemma plus its TIPSv2 depth map. The depth model runs on [depthWorker]
-     * (CPU) while Gemma reads the photo on the GPU; measuring waits for it only afterwards.
+     * One photo for Gemma plus its ARCore depth, for measuring the boxes Gemma names. Without
+     * ARCore Depth the answer keeps directions but no metres, and says the path is not measured.
      * Detector boxes go to Gemma as hints, as in Vision Assist's grounded Q&A path.
      */
     private fun spatialScene(token: Int): GemmaService.Scene {
         check(token == generation) { "Pengukuran dibatalkan." }
-        val image = snapshot()
+        val frame = arPhoto(token)
+        val image = frame?.image ?: snapshot()
         val width = image.width; val height = image.height
-        val photo = try { jpeg(image) } catch (error: Throwable) { image.recycle(); throw error }
-        val hints = runCatching { SceneReport.hints(detect(image, vision) { _, _ -> null }, fieldOfView.toDouble()) }.getOrDefault("")
-        val pending = depthWorker.submit<FloatArray> {
-            val started = System.currentTimeMillis()
-            try { tips.infer(image).also { android.util.Log.i("IRIS", "TIPSv2 depth ${System.currentTimeMillis() - started} ms") } }
-            finally { image.recycle() }
-        }
+        val photo: ByteArray
+        val hints: String
+        try {
+            photo = jpeg(image)
+            hints = runCatching { SceneReport.hints(detect(image, vision) { _, _ -> null }, fieldOfView.toDouble()) }.getOrDefault("")
+        } finally { image.recycle() }
         return GemmaService.Scene(photo, width, height, fieldOfView,
-            { boxes -> val map = await(pending); boxes.map { tips.sample(map, it, width, height) } },
-            { tips.cue(await(pending)) }, hints)
+            { boxes -> boxes.map { box -> frame?.let { arSample(it, box, width, height) } } },
+            { frame?.let { PathGuide.cue(it.obstacles, it.depthWidth, it.depthHeight, .05, .95) } ?: UNMEASURED }, hints)
+    }
+    /**
+     * One upright photo with ARCore metric depth for a single question (seats, guide). ARCore
+     * owns the back camera while it runs, so CameraX is released and bound again afterwards.
+     * Depth from motion needs the phone to move a little; null when the device has no ARCore
+     * Depth or none came within [waitMs], and the caller answers without metres.
+     */
+    private fun arPhoto(token: Int, waitMs: Long = 5000): ArDepth.Frame? {
+        if (!ar.supported()) return null
+        repeat(20) { if (walkActive) Thread.sleep(100) } // walking mode is still handing the camera back
+        onMain { cameraView?.release() }
+        try {
+            ar.start()
+            val started = System.currentTimeMillis(); var hinted = false
+            while (token == generation && System.currentTimeMillis() - started < waitMs) {
+                ar.capture()?.let { android.util.Log.i("IRIS", "ARCore photo ${System.currentTimeMillis() - started} ms"); return it }
+                if (!hinted && System.currentTimeMillis() - started > 1500) {
+                    hinted = true
+                    emit(mapOf("type" to "status", "generation" to token, "message" to "Gerakkan HP pelan ke kiri dan kanan agar jarak terbaca."))
+                }
+                Thread.sleep(100)
+            }
+            android.util.Log.w("IRIS", "ARCore photo: no depth within $waitMs ms, camera only")
+            return null
+        } catch (error: Throwable) {
+            android.util.Log.w("IRIS", "ARCore photo failed, camera only", error)
+            return null
+        } finally {
+            runCatching { ar.stop() }; onMain { cameraView?.bind() }
+            Thread.sleep(800) // let CameraX deliver a fresh frame for the next snapshot
+        }
     }
     private fun textReading(): GemmaService.Reading {
         val image = snapshot()
@@ -553,8 +594,8 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onDestroy() {
         if (initialized) {
             walking = false; generation++; downloadToken++; gpt.cancel(); gemma.cancel(); speech.stop()
-            depthWorker.shutdown(); walker.shutdown(); scout.shutdown(); downloader.shutdown()
-            worker.execute { tips.close(); ar.close(); beep.close(); objects.close(); vision.close(); walkVision.close(); faces.close(); gemma.close(); speech.close(); ocr.close() }; worker.shutdown(); clearFrame()
+            walker.shutdown(); scout.shutdown(); downloader.shutdown()
+            worker.execute { ar.close(); beep.close(); objects.close(); vision.close(); walkVision.close(); faces.close(); agent.close(); synchronized(photoLock) { heldPhoto?.recycle(); heldPhoto = null }; gemma.close(); speech.close(); ocr.close() }; worker.shutdown(); clearFrame()
         }
         super.onDestroy()
     }

@@ -27,6 +27,8 @@ import urllib.request
 from PIL import Image, ImageDraw, ImageFont
 from ultralytics import SAM, FastSAM, YOLOWorld
 
+from agent import run_agent
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MODELS = ROOT / ".models"
@@ -396,7 +398,11 @@ def detect_vocabulary(image, english, plan, emit, begin, finish, skip, started):
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - http.server API
         path = HERE / ("index.html" if self.path in ("/", "/index.html") else self.path.lstrip("/"))
-        if not path.is_file() or HERE not in path.resolve().parents:
+        if self.path == "/terakhir.jpg":
+            path = ROOT / "build/deteksi-last.jpg"  # the last uploaded photo, for agent.html
+        elif HERE not in path.resolve().parents:
+            path = HERE / "-"  # outside demo/deteksi: never served
+        if not path.is_file():
             self.send_error(404)
             return
         body = path.read_bytes()
@@ -426,6 +432,12 @@ class Handler(BaseHTTPRequestHandler):
             (ROOT / "build/deteksi-last.jpg").write_bytes(base64.b64decode(body["image_b64"]))
         try:
             with LOCK:
+                if self.path == "/agent":
+                    # Agentic loop (agent.py): YOLO-World + FastSAM tools, Gemma decides each step.
+                    run_agent(body.get("query", ""), base64.b64decode(body.get("image_b64", "") or b""), emit,
+                              gemma, extra, finder, INDOOR)
+                    emit({"type": "done", "total_ms": int((time.monotonic() - started) * 1000)})
+                    return
                 emit({"type": "stage", "id": "input", "state": "done", "ms": 0,
                       "detail": "foto dan pertanyaan diterima server" if body.get("image_b64") else "pertanyaan diterima (tanpa foto)"})
                 analyze(body.get("query", ""), base64.b64decode(body.get("image_b64", "") or b""), emit,

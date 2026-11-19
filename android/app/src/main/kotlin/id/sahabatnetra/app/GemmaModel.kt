@@ -24,6 +24,7 @@ class GemmaModel(context: Context) {
             "3d48132a00cf76de57d926de30f5c5c5ed9b8c0d/$NAME"
     }
     private val folder = File(context.noBackupFilesDir, "models")
+    private val external = context.getExternalFilesDir(null)
     val file = File(folder, NAME)
     private val partial = File(folder, "$NAME.part")
     private val markers = context.getSharedPreferences("model_files", Context.MODE_PRIVATE)
@@ -49,6 +50,16 @@ class GemmaModel(context: Context) {
         folder.mkdirs()
         if (file.length() == SIZE) return verified()
         if (partial.length() == SIZE) return install()
+        // Development shortcut: a copy pushed over USB (adb push ... /sdcard/Android/data/id.sahabatnetra.app/files/)
+        // is imported instead of downloading 2.6 GB again; install() still checks its SHA-256.
+        val pushed = external?.let { File(it, NAME) }?.takeIf { it.length() == SIZE }
+        if (pushed != null) {
+            progress(0, SIZE)
+            pushed.inputStream().use { source -> FileOutputStream(partial, false).use { source.copyTo(it, 1 shl 20) } }
+            pushed.delete()
+            progress(SIZE, SIZE)
+            return install()
+        }
         val have = partial.length().takeIf { it in 1 until SIZE } ?: 0L.also { partial.delete() }
         // Keep 300 MB spare so the phone does not run completely out of storage.
         check(StatFs(folder.path).availableBytes >= SIZE - have + 300L * 1024 * 1024) {

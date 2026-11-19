@@ -9,10 +9,14 @@ class ModelFiles(private val context: Context) {
     companion object {
         val names = linkedMapOf("objects" to "objects_oiv7.onnx", "objectLabels" to "objects_labels.json",
             "face" to "mobilefacenet.tflite", "speech" to "ggml-tiny.bin",
-            "tips" to "depth_tipsv2_b14_336_int8.onnx")
+            "agentWorld" to "agent_world.onnx", "agentVocab" to "agent_world_vocab.bin", "agentVocabNames" to "agent_world_vocab.json")
+        /** Models earlier APKs copied here that are no longer used: scene pipeline and TIPSv2 depth. */
+        private val RETIRED = listOf("scene_fastsam_s.onnx", "scene_mobilesam_encoder.onnx", "scene_mobilesam_decoder.onnx",
+            "depth_tipsv2_b14_336_int8.onnx")
     }
     private val available by lazy { context.assets.list("models")?.toSet() ?: emptySet() }
     private val verified = mutableSetOf<String>()
+    private var pruned = false
     private val manifest by lazy { JSONObject(context.assets.open("models/manifest.json").bufferedReader().use { it.readText() }) }
     private val markers by lazy { context.getSharedPreferences("model_files", Context.MODE_PRIVATE) }
     // Changes on every APK install/update, so a new APK always forces a full SHA-256 check.
@@ -23,6 +27,12 @@ class ModelFiles(private val context: Context) {
         val name = names[id] ?: error("Model tidak dikenal.")
         check(available.contains(name)) { "Model $id belum dipasang. Pasang APK lengkap dengan paket model." }
         val folder = File(context.noBackupFilesDir, "models").apply { mkdirs() }
+        // Copies of models a newer APK no longer ships only take space. Only these names: the
+        // folder also holds the downloaded Gemma, and deleting every unknown file deleted it.
+        if (!pruned) {
+            pruned = true
+            RETIRED.forEach { name -> listOf(File(folder, name), File(folder, "$name.part")).filter { it.exists() }.forEach { it.delete() }; markers.edit().remove(name).apply() }
+        }
         val file = File(folder, name)
         if (verified.contains(name) && file.exists()) return file
         val expected = manifest.getJSONObject(id).getString("sha256")
