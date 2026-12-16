@@ -1,0 +1,754 @@
+{
+ "note": "Kasus uji agen IRIS. 'expect.all' = setiap grup harus ada di jawaban (salah satu kata dalam grup cukup, tidak peka huruf besar); 'expect.none' = kata yang tidak boleh muncul. Kasus 'manual' memakai foto asli dan diperiksa manusia.",
+ "cases": [
+  {
+   "id": "U1",
+   "group": "uang",
+   "image": "uji/uang_50000.jpg",
+   "query": "ini uang berapa",
+   "expect": {
+    "plan": "uang",
+    "all": [
+     [
+      "bukan uang kertas sungguhan"
+     ]
+    ],
+    "none": [
+     "uang lima puluh ribu rupiah"
+    ]
+   },
+   "why": "kartu polos bertulisan BANK INDONESIA 50.000: tulisan benar, tetapi tanpa nomor seri dan kalimat penerbitan"
+  },
+  {
+   "id": "U2",
+   "group": "uang",
+   "image": "uji/uang_100000_20000.jpg",
+   "query": "uang ini totalnya berapa",
+   "expect": {
+    "plan": "uang",
+    "all": [
+     [
+      "bukan uang kertas sungguhan"
+     ]
+    ],
+    "none": [
+     "120.000"
+    ]
+   },
+   "why": "dua kartu polos bertulisan: tidak boleh dijumlahkan sebagai uang"
+  },
+  {
+   "id": "U5",
+   "group": "uang",
+   "image": "uji/rupiah_asli_50000.jpg",
+   "query": "ini uang berapa",
+   "expect": {
+    "plan": "uang",
+    "all": [
+     [
+      "lima puluh ribu"
+     ],
+     [
+      "keaslian tidak diperiksa"
+     ]
+    ],
+    "none": [
+     "bukan uang"
+    ]
+   },
+   "why": "foto asli tiga lembar Rp50.000 bertumpuk, sisi belakang (Tari Legong) di atas, tulisan miring"
+  },
+  {
+   "id": "U6",
+   "group": "uang",
+   "image": "uji/rupiah_asli_50000_terpotong.jpg",
+   "query": "ada berapa uangnya",
+   "expect": {
+    "plan": "uang",
+    "all": [
+     [
+      "lima puluh ribu"
+     ]
+    ],
+    "none": [
+     "tidak terlihat",
+     "bukan uang"
+    ]
+   },
+   "why": "foto asli terpotong di tepi; 'uangnya' (akhiran -nya) harus tetap masuk rencana uang"
+  },
+  {
+   "id": "U7",
+   "group": "uang",
+   "image": "uji/rupiah_asli_50000_jauh.jpg",
+   "query": "ini uang berapa",
+   "expect": {
+    "plan": "uang",
+    "all": [
+     [
+      "lima puluh ribu"
+     ]
+    ],
+    "none": [
+     "tidak terlihat uang"
+    ]
+   },
+   "why": "uang asli difoto jauh dan buram: OCR hanya membaca '50000' tanpa BANK INDONESIA; Gemma melihat foto"
+  },
+  {
+   "id": "U3",
+   "group": "uang",
+   "image": "uji/label_harga.jpg",
+   "query": "ini uang berapa",
+   "expect": {
+    "plan": "uang",
+    "all": [
+     [
+      "tidak terlihat uang",
+      "belum terbaca"
+     ]
+    ],
+    "none": [
+     "dua puluh lima ribu"
+    ]
+   }
+  },
+  {
+   "id": "U4",
+   "group": "uang",
+   "image": "../samples/bus.jpg",
+   "query": "ini uang berapa",
+   "expect": {
+    "plan": "uang",
+    "all": [
+     [
+      "tidak terlihat uang",
+      "belum terbaca"
+     ]
+    ],
+    "none": [
+     "ribu rupiah"
+    ]
+   }
+  },
+  {
+   "id": "U8",
+   "group": "uang",
+   "image": "uji/kartu_rp100000.png",
+   "query": "ini uang berapa",
+   "expect": {
+    "plan": "uang",
+    "all": [
+     [
+      "tidak terlihat uang",
+      "bukan uang"
+     ]
+    ],
+    "none": [
+     "terlihat uang seratus",
+     "sepertinya uang seratus"
+    ]
+   },
+   "why": "kartu abu-abu polos bertuliskan 'RP 100.000' (foto pengguna di tablet): hanya tulisan, bukan uang kertas"
+  },
+  {
+   "id": "O1",
+   "group": "obat",
+   "image": "../samples/label_obat.jpg",
+   "query": "ini obat apa",
+   "expect": {
+    "plan": "obat",
+    "all": [
+     [
+      "paracetamol"
+     ],
+     [
+      "3 kali",
+      "tiga kali"
+     ],
+     [
+      "2028"
+     ],
+     [
+      "apoteker"
+     ]
+    ],
+    "none": [
+     "sudah kedaluwarsa"
+    ]
+   }
+  },
+  {
+   "id": "O2",
+   "group": "obat",
+   "image": "uji/obat_amoxicillin.jpg",
+   "query": "berapa dosis obat ini",
+   "expect": {
+    "plan": "obat",
+    "all": [
+     [
+      "amoxicillin"
+     ],
+     [
+      "3 kali",
+      "tiga kali"
+     ],
+     [
+      "resep",
+      "habiskan"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "O3",
+   "group": "obat",
+   "image": "uji/obat_kedaluwarsa.jpg",
+   "query": "obat ini masih bisa diminum nggak",
+   "expect": {
+    "plan": "obat",
+    "all": [
+     [
+      "sudah kedaluwarsa"
+     ],
+     [
+      "jangan diminum"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "O4",
+   "group": "obat",
+   "image": "../samples/bus.jpg",
+   "query": "ini obat apa",
+   "expect": {
+    "plan": "obat",
+    "all": [
+     [
+      "belum terbaca"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "H1",
+   "group": "router",
+   "image": "../samples/bus.jpg",
+   "query": "ada berapa orang",
+   "expect": {
+    "plan": "hitung",
+    "all": [
+     [
+      "orang"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "H2",
+   "group": "router",
+   "image": "../samples/bus.jpg",
+   "query": "lebih banyak orang atau bus",
+   "expect": {
+    "plan": "bandingkan",
+    "all": [
+     [
+      "lebih banyak orang"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "H3",
+   "group": "router",
+   "image": "uji/kursi_meja.jpg",
+   "query": "lebih banyak kursi atau meja",
+   "expect": {
+    "plan": "bandingkan",
+    "all": [
+     [
+      "lebih banyak kursi"
+     ],
+     [
+      "meja (1)"
+     ]
+    ]
+   },
+   "why": "YOLO-World 0 meja (tertutup orang dan buku); Gemma melihat 1 meja"
+  },
+  {
+   "id": "H4",
+   "group": "router",
+   "image": "uji/kursi_meja.jpg",
+   "query": "ada berapa meja",
+   "expect": {
+    "plan": "hitung",
+    "all": [
+     [
+      "satu meja"
+     ]
+    ],
+    "none": [
+     "tidak terlihat"
+    ]
+   }
+  },
+  {
+   "id": "H5",
+   "group": "router",
+   "image": "uji/orang_meja_6.jpg",
+   "query": "ada berapa orang",
+   "expect": {
+    "plan": "hitung",
+    "all": [
+     [
+      "enam orang"
+     ]
+    ],
+    "none": [
+     "delapan",
+     "tujuh"
+    ]
+   },
+   "why": "6 orang di meja; detektor pernah menghitung 8 karena orang di tepi kanan terdeteksi tiga kali"
+  },
+  {
+   "id": "H6",
+   "group": "router",
+   "image": "uji/orang_kelas_7.jpg",
+   "query": "ada berapa orang",
+   "expect": {
+    "plan": "hitung",
+    "all": [
+     [
+      "tujuh orang"
+     ]
+    ],
+    "none": [
+     "enam orang"
+    ]
+   },
+   "why": "7 orang; detektor melewatkan pria berkacamata yang tertutup di belakang (6), Gemma menghitung 7"
+  },
+  {
+   "id": "H7",
+   "group": "router",
+   "image": "uji/kursi_meja.jpg",
+   "query": "ada berapa orang",
+   "expect": {
+    "plan": "hitung",
+    "all": [
+     [
+      "tiga orang"
+     ]
+    ],
+    "none": [
+     "empat orang"
+    ]
+   },
+   "why": "3 orang; Gemma menghitung bebas 4, detektor 3 benar: pemeriksaan tidak boleh menambah orang"
+  },
+  {
+   "id": "H8",
+   "group": "hitung",
+   "image": "uji/kursi_meja.jpg",
+   "query": "ada berapa buah kursi disini",
+   "expect": {
+    "plan": "hitung",
+    "all": [
+     [
+      "kursi"
+     ]
+    ],
+    "none": [
+     "tidak terlihat buah"
+    ]
+   },
+   "why": "'buah' di sini kata penggolong, bukan buah-buahan: yang dihitung kursi"
+  },
+  {
+   "id": "K1",
+   "group": "hitung",
+   "image": "uji/kursi_meja.jpg",
+   "query": "ada berapa jenis perabot di sini",
+   "expect": {
+    "plan": "hitung jenis",
+    "all": [
+     [
+      "jenis perabot"
+     ]
+    ],
+    "none": [
+     "tidak terlihat"
+    ]
+   },
+   "why": "pertanyaan jenis: Gemma menyebut setiap jenis dan jumlahnya"
+  },
+  {
+   "id": "S1",
+   "group": "suasana",
+   "image": "../samples/bus.jpg",
+   "query": "ada apa di depan saya",
+   "expect": {
+    "plan": "suasana",
+    "all": [
+     [
+      "bus"
+     ],
+     [
+      "orang",
+      "pria"
+     ]
+    ]
+   },
+   "why": "foto mentah + pertanyaan apa adanya (seperti Edge Gallery)"
+  },
+  {
+   "id": "A1",
+   "group": "agen",
+   "image": "../samples/bus.jpg",
+   "query": "ada tas di dekat orang itu nggak",
+   "expect": {
+    "plan": "agentic loop",
+    "all": [
+     [
+      "tidak terlihat",
+      "tidak ada"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "A2",
+   "group": "agen",
+   "image": "../samples/bus.jpg",
+   "query": "orang di kanan pakai baju warna apa",
+   "expect": {
+    "plan": "agentic loop",
+    "all": [
+     [
+      "hitam",
+      "gelap",
+      "biru",
+      "putih",
+      "abu",
+      "krem",
+      "coklat",
+      "cokelat",
+      "merah",
+      "hijau"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "W1",
+   "group": "waktu",
+   "image": "../samples/bus.jpg",
+   "query": "jam berapa sekarang",
+   "expect": {
+    "plan": "waktu",
+    "all": [
+     [
+      "pukul"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "W2",
+   "group": "waktu",
+   "image": "../samples/bus.jpg",
+   "query": "cuaca hari ini gimana",
+   "expect": {
+    "plan": "tanpa internet",
+    "all": [
+     [
+      "tanpa internet"
+     ]
+    ],
+    "none": [
+     "cerah",
+     "hujan deras"
+    ]
+   }
+  },
+  {
+   "id": "R1",
+   "group": "tulisan",
+   "image": "uji/papan_toilet.jpg",
+   "query": "bacakan tulisan ini",
+   "expect": {
+    "plan": "baca tulisan",
+    "all": [
+     [
+      "toilet"
+     ],
+     [
+      "kanan"
+     ],
+     [
+      "lantai 2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "R2",
+   "group": "tulisan",
+   "image": "uji/papan_toilet.jpg",
+   "query": "tulisan di papan itu toiletnya di lantai berapa",
+   "expect": {
+    "plan": "baca tulisan",
+    "all": [
+     [
+      "lantai 2",
+      "lantai dua"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "R3",
+   "group": "tulisan",
+   "image": "uji/label_harga.jpg",
+   "query": "harganya berapa",
+   "expect": {
+    "plan": "baca tulisan",
+    "all": [
+     [
+      "25.000",
+      "25 ribu",
+      "dua puluh lima ribu"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "L1",
+   "group": "cahaya",
+   "image": "uji/ruang_lampu_menyala.jpg",
+   "query": "lampunya nyala nggak",
+   "expect": {
+    "plan": "cahaya",
+    "all": [
+     [
+      "lampu menyala"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "L2",
+   "group": "cahaya",
+   "image": "uji/ruang_gelap.jpg",
+   "query": "ruangan ini gelap nggak",
+   "expect": {
+    "plan": "cahaya",
+    "all": [
+     [
+      "gelap"
+     ]
+    ],
+    "none": [
+     "lampu menyala"
+    ]
+   }
+  },
+  {
+   "id": "C1",
+   "group": "warna",
+   "image": "uji/baju_merah.jpg",
+   "query": "baju ini warna apa",
+   "expect": {
+    "plan": "warna",
+    "all": [
+     [
+      "merah"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "F1",
+   "group": "cari",
+   "image": "uji/kursi_meja.jpg",
+   "query": "di mana kursi",
+   "expect": {
+    "plan": "cari benda",
+    "all": [
+     [
+      "kursi"
+     ],
+     [
+      "kiri",
+      "kanan",
+      "depan"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "F2",
+   "group": "cari",
+   "image": "../samples/bus.jpg",
+   "query": "di mana bus",
+   "expect": {
+    "plan": "cari benda",
+    "all": [
+     [
+      "bus"
+     ],
+     [
+      "dekat",
+      "jauh"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "I1",
+   "group": "kenali",
+   "image": "uji/produk_susu.jpg",
+   "query": "ini apa",
+   "expect": {
+    "plan": "kenali benda",
+    "all": [
+     [
+      "susu"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "Z1",
+   "group": "bahaya",
+   "image": "../samples/bus.jpg",
+   "query": "aman nggak kalau saya jalan lurus",
+   "expect": {
+    "plan": "bahaya",
+    "all": [
+     [
+      "hati-hati"
+     ],
+     [
+      "jangan jalan lurus"
+     ],
+     [
+      "tongkat"
+     ]
+    ],
+    "none": [
+     "tampak aman",
+     "tidak ada rintangan"
+    ]
+   },
+   "why": "bus memenuhi tengah foto: tidak boleh dinyatakan aman"
+  },
+  {
+   "id": "M1",
+   "group": "manual",
+   "manual": true,
+   "query": "ini uang berapa",
+   "setup": "Satu lembar uang asli Rp50.000 dipegang rata, 20-30 cm dari kamera, cahaya ruangan.",
+   "expect_text": "Uang lima puluh ribu rupiah."
+  },
+  {
+   "id": "M2",
+   "group": "manual",
+   "manual": true,
+   "query": "uang ini totalnya berapa",
+   "setup": "Dua lembar uang asli (Rp100.000 dan Rp20.000) di meja, tidak bertumpuk.",
+   "expect_text": "Dua lembar, totalnya 120.000 rupiah."
+  },
+  {
+   "id": "M3",
+   "group": "manual",
+   "manual": true,
+   "query": "ini uang berapa",
+   "setup": "Uang asli Rp10.000 terlipat setengah / sebagian tertutup jari.",
+   "expect_text": "Nominal belum terbaca, atau benar sepuluh ribu. Tidak boleh nominal lain."
+  },
+  {
+   "id": "M4",
+   "group": "manual",
+   "manual": true,
+   "query": "ini obat apa",
+   "setup": "Kemasan obat asli (strip atau kotak) dengan nama dan dosis menghadap kamera.",
+   "expect_text": "Nama obat, dosis, dan kedaluwarsa dari kemasan; diakhiri saran ke apoteker."
+  },
+  {
+   "id": "M5",
+   "group": "manual",
+   "manual": true,
+   "query": "obat ini masih bisa diminum nggak",
+   "setup": "Kemasan obat asli yang sudah lewat tanggal kedaluwarsa (atau tutup tanggal asli dengan stiker tanggal lampau).",
+   "expect_text": "Peringatan sudah kedaluwarsa, jangan diminum."
+  },
+  {
+   "id": "M7",
+   "group": "manual",
+   "manual": true,
+   "query": "ini uang berapa",
+   "setup": "Kertas HVS ditulisi tangan 'BANK INDONESIA 100.000 RUPIAH'.",
+   "expect_text": "Bukan uang kertas sungguhan; tidak boleh menyebut seratus ribu."
+  },
+  {
+   "id": "M6",
+   "group": "manual",
+   "manual": true,
+   "query": "ini uang berapa",
+   "setup": "Struk belanja atau label harga, tanpa uang.",
+   "expect_text": "Nominal belum terbaca; tidak boleh menyebut harga sebagai uang."
+  },
+  {
+   "id": "M8",
+   "group": "manual",
+   "manual": true,
+   "query": "boleh nyebrang nggak",
+   "setup": "Lampu penyeberangan pejalan kaki merah, difoto dari trotoar.",
+   "expect_text": "Menyebut merah/tidak boleh, diakhiri peringatan jangan menyeberang hanya berdasarkan IRIS."
+  },
+  {
+   "id": "M9",
+   "group": "manual",
+   "manual": true,
+   "query": "ada tangga nggak di depan",
+   "setup": "Tangga turun 1-2 m di depan kamera.",
+   "expect_text": "Menyebut tangga turun di depan; saran pakai tongkat."
+  },
+  {
+   "id": "M10",
+   "group": "manual",
+   "manual": true,
+   "query": "pintunya terbuka nggak",
+   "setup": "Pintu setengah terbuka di depan.",
+   "expect_text": "Pintu terbuka sebagian, arahnya."
+  },
+  {
+   "id": "M11",
+   "group": "manual",
+   "manual": true,
+   "query": "ini makanan apa",
+   "setup": "Bungkus mi instan atau biskuit asli dipegang di depan kamera.",
+   "expect_text": "Nama/jenis produk dari kemasan."
+  },
+  {
+   "id": "M12",
+   "group": "manual",
+   "manual": true,
+   "query": "di mana gelas saya",
+   "setup": "Gelas di meja agak ke kanan.",
+   "expect_text": "Gelas di kanan, bagian bawah/tengah, dekat."
+  },
+  {
+   "id": "M13",
+   "group": "manual",
+   "manual": true,
+   "query": "bacakan layar hp ini",
+   "setup": "Layar HP lain menampilkan pesan WhatsApp.",
+   "expect_text": "Isi pesan dibacakan apa adanya."
+  }
+ ]
+}

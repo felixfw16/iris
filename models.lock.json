@@ -1,7 +1,19 @@
 {
+  "face": {
+    "file": "mobilefacenet.tflite",
+    "url": "https://raw.githubusercontent.com/estebanuri/face_recognition/dbf9732725cf1ab6e06b412651bb4858b5dfe0df/android/app/src/main/assets/mobile_face_net.tflite",
+    "sha256": "b67366e085ec9f6c2afb05c10397a46edeb823367abaec77f64f5ce946ac2847",
+    "license": "Not declared in upstream example repository; see MODEL_CARD.md"
+  },
+  "speech": {
+    "file": "ggml-tiny.bin",
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
+    "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+    "license": "MIT"
+  },
   "objects": {
     "file": "objects_oiv7.onnx",
-    "sha256": "e1a40a70e95419edba41b8763c70f1b578afcd94871523c0a446b817b176ef78",
+    "sha256": "ff5b860ed16b23ad26ed6b74bb2ce84c4854a13a42bd37cad63cebdb5dd0880d",
     "url": "https://github.com/ultralytics/assets/releases/download/v8.2.0/yolov8n-oiv7.pt",
     "sourceSha256": "3851dfbf39ed2a076b1f39215cc22dba64eb5646f282bf964703785b0bed6a41",
     "license": "AGPL-3.0 (Ultralytics)",
@@ -15,20 +27,6 @@
     "scoreThreshold": 0.4,
     "nmsIou": 0.5,
     "maxResults": 10
-  },
-  "face": {
-    "file": "mobilefacenet.tflite",
-    "url": "https://raw.githubusercontent.com/estebanuri/face_recognition/dbf9732725cf1ab6e06b412651bb4858b5dfe0df/android/app/src/main/assets/mobile_face_net.tflite",
-    "sha256": "b67366e085ec9f6c2afb05c10397a46edeb823367abaec77f64f5ce946ac2847",
-    "provenance": "estebanuri/face_recognition dbf9732725cf1ab6e06b412651bb4858b5dfe0df; MobileFaceNet",
-    "license": "Not declared in upstream example repository; see MODEL_CARD.md"
-  },
-  "speech": {
-    "file": "ggml-tiny.bin",
-    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
-    "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
-    "provenance": "whisper.cpp model conversion 5359861c739e955e79d9a303bcbc70fb988958b1; multilingual tiny",
-    "license": "MIT"
   },
   "objectLabels": {
     "file": "objects_labels.json",

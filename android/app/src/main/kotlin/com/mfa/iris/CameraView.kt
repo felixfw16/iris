@@ -6,6 +6,11 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.view.View
+import android.hardware.camera2.CameraCharacteristics
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -29,6 +34,8 @@ class CameraView(context: Context, private val host: MainActivity) : PlatformVie
     private var previewUseCase: Preview? = null
     private var disposed = false
     private var lastFrameAt = 0L
+    // Horizontal field of view (degrees) for landscape and portrait frames; typical phone defaults.
+    @Volatile private var fov = 66f to 52f
     init { host.attachCamera(this); bind() }
     fun bind() {
         if (disposed || analysis != null || ContextCompat.checkSelfPermission(host, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
@@ -38,9 +45,11 @@ class CameraView(context: Context, private val host: MainActivity) : PlatformVie
             try {
                 val camera = future.get(); provider = camera
                 camera.unbindAll()
-                val p = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }; previewUseCase = p
+                // Frames follow the current screen rotation so "left" in the frame is left on screen.
+                @Suppress("DEPRECATION") val turn = host.windowManager.defaultDisplay.rotation
+                val p = Preview.Builder().setTargetRotation(turn).build().also { it.setSurfaceProvider(preview.surfaceProvider) }; previewUseCase = p
                 @Suppress("DEPRECATION")
-                val a = ImageAnalysis.Builder().setTargetResolution(android.util.Size(960, 720))
+                val a = ImageAnalysis.Builder().setTargetRotation(turn).setTargetResolution(android.util.Size(960, 720))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888).build()
                 analysis = a
                 a.setAnalyzer(cameraExecutor) { proxy ->
@@ -57,16 +66,35 @@ class CameraView(context: Context, private val host: MainActivity) : PlatformVie
                         val rotation = Matrix().apply { postRotate(proxy.imageInfo.rotationDegrees.toFloat()) }
                         val upright = Bitmap.createBitmap(cropped, 0, 0, cropped.width, cropped.height, rotation, true)
                         if (upright !== cropped) cropped.recycle()
+                        host.fieldOfView = if (proxy.imageInfo.rotationDegrees % 180 == 0) fov.first else fov.second
                         host.receiveFrame(upright, now)
                     } catch (_: Exception) { host.emit(mapOf("type" to "error", "message" to "Frame kamera tidak dapat dibaca.")) }
                     finally { proxy.close() }
                 }
-                camera.bindToLifecycle(host, CameraSelector.DEFAULT_BACK_CAMERA, p, a)
+                val bound = camera.bindToLifecycle(host, CameraSelector.DEFAULT_BACK_CAMERA, p, a)
+                runCatching { fieldOfView(bound.cameraInfo) }.getOrNull()?.let { fov = it }
             } catch (_: Exception) { host.emit(mapOf("type" to "error", "message" to "Kamera tidak tersedia. Tutup aplikasi lain yang menggunakan kamera.")) }
         }, ContextCompat.getMainExecutor(host))
     }
+    /** Pinhole FOV from focal length and sensor size: 2 * atan(sensor / (2 * focal)). */
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun fieldOfView(info: CameraInfo): Pair<Float, Float>? {
+        val camera = Camera2CameraInfo.from(info)
+        val focal = camera.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return null
+        val sensor = camera.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
+        if (focal <= 0f) return null
+        fun angle(side: Float) = Math.toDegrees(2 * Math.atan(side / (2.0 * focal))).toFloat()
+        return angle(maxOf(sensor.width, sensor.height)) to angle(minOf(sensor.width, sensor.height))
+    }
     override fun getView(): View = preview
     fun rebind() { analysis?.clearAnalyzer(); analysis = null; bind() }
+    /** Frees the back camera for ARCore during walking mode; [bind] takes it back. */
+    fun release() {
+        analysis?.clearAnalyzer()
+        val owned = listOfNotNull(previewUseCase, analysis)
+        if (owned.isNotEmpty()) provider?.unbind(*owned.toTypedArray())
+        analysis = null; previewUseCase = null
+    }
     override fun dispose() {
         disposed = true; analysis?.clearAnalyzer()
         val owned = listOfNotNull(previewUseCase, analysis)

@@ -18,3 +18,15 @@ android/app/src/main/cpp/whisper.cpp/
 __pycache__/
 *.part
 evaluation/results/
+
+# Model demo diekspor dari demo/siapkan_model.py
+demo/models/*.onnx
+demo/hf/
+
+# Real photos with people: kept local, not published (public repo)
+demo/deteksi/uji/orang_meja_6.jpg
+demo/deteksi/uji/orang_kelas_7.jpg
+demo/deteksi/uji/kursi_meja.jpg
+# Local tool settings
+.claude/
+.impeccable/

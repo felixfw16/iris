@@ -81,6 +81,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _cameraAllowed = false;
   bool _announceMessage = true;
   int _generation = 0;
+  // IRIS agent (Gemma 4) and walking guidance; native reports them on Android only.
+  final _landmarks = <String, int>{};
+  final _gemma = ValueNotifier<GemmaDownload>(const GemmaDownload());
+  bool _walking = false;
+  String _depthSource = '';
+  // Live ARCore frames while walking (ARCore owns the camera then), rotated upright.
+  Uint8List? _frame;
+  int _frameTurns = 1;
+  /// The photo taken with "Ambil foto"; questions are about it until the next one (native keeps 2 min).
+  Uint8List? _photo;
+  List<String> _steps = const [];
+  String _stepsTitle = '';
+  int _hazardAt = -100000;
 
   @override
   void initState() {
@@ -99,6 +112,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _status = status;
           _scene = Map<Object?, Object?>.from(status['scene'] as Map? ?? {});
           _cameraAllowed = status['cameraPermission'] == true;
+          if (!_gemma.value.running || status['gemmaDownloading'] != true) {
+            _gemma.value = GemmaDownload(
+                received: (status['gemmaBytes'] as num?)?.toInt() ?? 0,
+                total: (status['gemmaTotal'] as num?)?.toInt() ?? 0,
+                ready: status['gemmaReady'] == true,
+                running: status['gemmaDownloading'] == true);
+          }
         });
     } on PlatformException catch (error) {
       _show(error.message ?? 'Tidak dapat membaca status perangkat.');
@@ -148,7 +168,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     if (event['type'] == 'error') {
+      setState(() => _walking = false);
       unawaited(_say(event['message'] as String? ?? 'Pemrosesan gagal.'));
+      return;
+    }
+    final current =
+        event['generation'] == null || event['generation'] == _generation;
+    if (event['type'] == 'preview' && _walking && current) {
+      final bytes = event['jpeg'];
+      if (bytes is Uint8List) {
+        setState(() {
+          _frame = bytes;
+          _frameTurns = ((event['rotation'] as num?)?.toInt() ?? 90) ~/ 90;
+        });
+      }
+      return;
+    }
+    if (event['type'] == 'depthSource' && current) {
+      setState(() => _depthSource = event['source'] as String? ?? '');
+      return;
+    }
+    if (event['type'] == 'hazard' && _walking && current) {
+      _hazardAt = DateTime.now().millisecondsSinceEpoch;
+      unawaited(_say(event['text'] as String? ?? ''));
+      return;
+    }
+    if (event['type'] == 'walk' && _walking && current) {
+      _onWalk(event);
+      return;
+    }
+    if (event['type'] == 'gemmaDownload') {
+      final state = event['state'];
+      _gemma.value = GemmaDownload(
+          received: (event['received'] as num?)?.toInt() ?? 0,
+          total: (event['total'] as num?)?.toInt() ?? 0,
+          ready: state == 'done',
+          running: state == 'running',
+          message: event['message'] as String? ?? '');
+      if (state == 'done') {
+        unawaited(_refresh());
+        unawaited(_say('Gemma 4 selesai diunduh. IRIS siap menjawab.'));
+      } else if (state == 'error') {
+        unawaited(_say(event['message'] as String? ?? 'Unduhan Gemma gagal.'));
+      }
       return;
     }
     if (event['type'] == 'objects' &&
@@ -164,6 +226,46 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (_gate.accept(text, (event['capturedAt'] as num?)?.toInt() ?? 0, now))
         unawaited(_say(text));
+    }
+  }
+
+  void _onWalk(Map<Object?, Object?> event) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final text = event['text'] as String? ?? '';
+    final level = (event['level'] as num?)?.toInt() ?? 0;
+    setState(() => _depthSource = event['source'] as String? ?? _depthSource);
+    if (_busy || _listening) return;
+    // The panel always shows the current cue; the app voice speaks it only at announcement
+    // points, so the live region stays off and the screen reader does not repeat every cue.
+    _show(text, announce: false);
+    // Let a Gemma hazard warning finish unless the path cue says stop.
+    if (now - _hazardAt < 4000 && level < 2) return;
+    // Native decides when to speak: at the start, after ~2 m walked or a turn, or at once when
+    // the way gets worse. Between announcements the beep carries the distance.
+    if (event['announce'] != true) return;
+    var say = text;
+    if (level == 0) {
+      // A quiet, clear moment: add one landmark not mentioned in the last 20 seconds.
+      for (final mark in (event['landmarks'] as List? ?? []).cast<String>()) {
+        final key = mark.split(',').first;
+        if (now - (_landmarks[key] ?? -100000) > 20000) {
+          _landmarks[key] = now;
+          say = '$say $mark';
+          break;
+        }
+      }
+    }
+    unawaited(_cue(say, event['urgent'] == true));
+  }
+
+  /// Speaks a walking announcement; a normal one never cuts off speech that is still playing.
+  Future<void> _cue(String say, bool urgent) async {
+    try {
+      final spoken = await _native
+          .call<bool>('speakCue', {'text': say, 'urgent': urgent});
+      if (spoken == true) _lastNarration = say;
+    } on PlatformException catch (_) {
+      if (_message == say) _show(say);
     }
   }
 
@@ -187,11 +289,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _stop() async {
     _generation++;
+    _landmarks.clear();
     if (mounted)
       setState(() {
         _scanning = false;
         _listening = false;
         _busy = false;
+        _walking = false;
+        _frame = null;
       });
     try {
       await _native.call<void>('stop', {'generation': _generation});
@@ -414,13 +519,168 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  /// Android reports Gemma state; platforms without the IRIS agent do not.
+  bool get _agentSupported => _status.containsKey('gemmaReady');
+
+  Future<void> _startWalk() async {
+    await _stop();
+    try {
+      if (!await _ensureCamera()) return;
+      await _native.call<void>('startWalk', {'generation': _generation});
+      if (!mounted) return;
+      setState(() => _walking = true);
+      await _say(
+          'Pemandu jalan aktif. Tahan HP di depan dada dan gerakkan perlahan.');
+    } on PlatformException catch (error) {
+      await _say(error.message ?? 'Pemandu jalan belum dapat dimulai.');
+    }
+  }
+
+  Future<void> _toggleWalk() async {
+    if (_walking) {
+      await _stop();
+      await _say('Pemandu jalan dimatikan.');
+    } else {
+      await _startWalk();
+    }
+  }
+
+  /// Listens for one spoken request, then routes it: features by keyword, the rest to IRIS.
+  Future<void> _askIris() async {
+    if (_busy || _listening) return;
+    final resumeWalk = _walking;
+    await _stop();
+    final generation = _generation;
+    try {
+      if (await _native.call<bool>('requestMicrophone') != true) {
+        await _say('Izin mikrofon diperlukan untuk mengajukan pertanyaan.');
+        return;
+      }
+    } on PlatformException catch (error) {
+      await _say(error.message ?? 'Mikrofon belum tersedia.');
+      return;
+    }
+    if (!mounted || generation != _generation) return;
+    setState(() {
+      _listening = true;
+      _message = 'Ucapkan pertanyaan setelah mikrofon siap.';
+      _announceMessage = true;
+    });
+    try {
+      final heard = (await _native.call<String>('listen') ?? '').trim();
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _listening = false;
+        _busy = true;
+      });
+      if (heard.isEmpty) {
+        await _say('Belum terdengar. Tekan Tanya IRIS lalu bicara lagi.');
+        return;
+      }
+      await _route(heard, generation, resumeWalk);
+    } on PlatformException catch (error) {
+      if (mounted && generation == _generation)
+        await _say(error.message ?? 'Belum dapat diproses. Silakan coba lagi.');
+    } finally {
+      if (mounted && generation == _generation)
+        setState(() {
+          _listening = false;
+          _busy = false;
+        });
+    }
+  }
+
+  Future<void> _route(String heard, int generation, bool resumeWalk) async {
+    Future<void> answer(String method, [Map<String, Object?>? args]) async {
+      final text = await _native.call<String>(method, args);
+      if (mounted && generation == _generation && text != null && text.isNotEmpty)
+        await _say(text);
+    }
+
+    switch (parseRequest(heard)) {
+      case Request.stop:
+        await _stop();
+        await _say('Berhenti.');
+        return;
+      case Request.repeat:
+        await _say(_lastNarration.isEmpty
+            ? 'Belum ada hasil untuk diulangi.'
+            : _lastNarration);
+      case Request.help:
+        await _say(usageGuide);
+      case Request.walk:
+        await _startWalk();
+        return;
+      case Request.photo:
+        await _capture();
+        return;
+      case Request.seat:
+        await answer('findSeats');
+      case Request.family:
+        await answer('recognizeFamily');
+      case Request.describe when _online:
+        await answer('describePhoto', {'online': _online});
+      case Request.describe:
+      case Request.agent:
+        if (_status['gemmaReady'] != true) {
+          await _say('Gemma 4 belum diunduh. '
+              'Buka Pengaturan lalu pilih Unduh Gemma 4.');
+          return;
+        }
+        final reply = await _native
+            .call<Map<Object?, Object?>>('agent', {'question': heard});
+        if (!mounted || generation != _generation || reply == null) return;
+        setState(() {
+          _steps = [
+            for (final step in (reply['steps'] as List<Object?>? ?? const []))
+              '$step'
+          ];
+          _stepsTitle = reply['timings'] as String? ?? '';
+          if (reply['photo'] != true) _photo = null;
+        });
+        // The answer is spoken; the agent's steps and timings stay on screen for the evaluation.
+        await _say(reply['answer'] as String? ?? '');
+    }
+    // A question asked while walking should not end the walk.
+    if (resumeWalk && mounted && generation == _generation && !_walking)
+      await _startWalk();
+  }
+
+  Future<void> _capture() async {
+    if (_walking) {
+      await _say('Hentikan pemandu jalan terlebih dahulu untuk mengambil foto.');
+      return;
+    }
+    try {
+      final reply = await _native.call<Map<Object?, Object?>>('capturePhoto');
+      final bytes = reply?['jpeg'];
+      if (!mounted) return;
+      setState(() {
+        _photo = bytes is Uint8List ? bytes : null;
+        _steps = const [];
+        _stepsTitle = '';
+      });
+      await _say('Foto diambil. Tekan Tanya IRIS lalu tanyakan tentang foto ini.');
+    } on PlatformException catch (error) {
+      await _say(error.message ?? 'Foto belum dapat diambil.');
+    }
+  }
+
+  Future<void> _clearPhoto() async {
+    try {
+      await _native.call<void>('clearPhoto');
+    } on PlatformException catch (_) {}
+    if (mounted) setState(() => _photo = null);
+    await _say('Foto dihapus. Pertanyaan berikutnya memakai kamera.');
+  }
+
   Future<void> _settings() async {
     await _stop();
     await _refresh();
     if (!mounted) return;
     final enabled = await Navigator.of(context).push<bool>(MaterialPageRoute(
-        builder: (_) =>
-            SettingsPage(native: _native, status: _status, online: _online)));
+        builder: (_) => SettingsPage(
+            native: _native, status: _status, online: _online, gemma: _gemma)));
     if (mounted && enabled != null) setState(() => _online = enabled);
     await _refresh();
   }
@@ -463,6 +723,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_subscription?.cancel());
+    _gemma.dispose();
     super.dispose();
   }
 
@@ -546,7 +807,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 child: SizedBox(
                     height: 230,
                     child: Stack(fit: StackFit.expand, children: [
-                      if (_cameraAllowed)
+                      if (_walking && _frame != null)
+                        // contain, not cover: what is on screen is exactly the frame being measured.
+                        ExcludeSemantics(
+                            child: FittedBox(
+                                fit: BoxFit.contain,
+                                clipBehavior: Clip.hardEdge,
+                                child: SizedBox(
+                                    width: _frameTurns.isOdd ? 480 : 640,
+                                    height: _frameTurns.isOdd ? 640 : 480,
+                                    child: RotatedBox(
+                                        quarterTurns: _frameTurns,
+                                        child: Image.memory(_frame!,
+                                            gaplessPlayback: true,
+                                            fit: BoxFit.fill)))))
+                      else if (_cameraAllowed)
                         const CameraPreview()
                       else
                         Container(
@@ -572,9 +847,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           left: 14,
                           bottom: 14,
                           child: Semantics(
-                              label: _scanning
-                                  ? 'Pemindaian aktif'
-                                  : 'Kamera belakang siap',
+                              label: _walking
+                                  ? 'Pemandu jalan aktif${_depthSource.isEmpty ? '' : ', $_depthSource'}'
+                                  : _scanning
+                                      ? 'Pemindaian aktif'
+                                      : 'Kamera belakang siap',
                               child: ExcludeSemantics(
                                   child: Container(
                                       padding: const EdgeInsets.symmetric(
@@ -583,9 +860,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                           color: Colors.black87,
                                           borderRadius:
                                               BorderRadius.circular(10)),
-                                      child: Text(_scanning
-                                          ? '● Pemindaian aktif'
-                                          : 'Kamera belakang'))))),
+                                      child: Text(_walking
+                                          ? '● Pemandu jalan aktif'
+                                          : _scanning
+                                              ? '● Pemindaian aktif'
+                                              : 'Kamera belakang'))))),
                     ]))),
             const SizedBox(height: 16),
             _gated(FilledButton.icon(
@@ -702,6 +981,66 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 onPressed: _busy || _listening ? null : _askQwen,
                 icon: const Icon(Icons.psychology_alt_outlined),
                 label: const Text('Tanya dengan suara'))),
+            if (_agentSupported) ...[
+              const SizedBox(height: 24),
+              Semantics(
+                  header: true,
+                  child: const Text('IRIS dengan Gemma 4',
+                      style: TextStyle(
+                          fontSize: 22, fontWeight: FontWeight.w800))),
+              const SizedBox(height: 4),
+              Text(
+                  _status['gemmaReady'] == true
+                      ? 'Gemma 4 siap di perangkat. Tanyakan apa saja tentang kamera atau foto.'
+                      : 'Gemma 4 belum diunduh. Unduh melalui Pengaturan.',
+                  style: const TextStyle(color: Color(0xffb5c8d0), fontSize: 16)),
+              const SizedBox(height: 12),
+              _gated(FilledButton.icon(
+                  onPressed: _busy || _listening ? null : _askIris,
+                  icon: const Icon(Icons.record_voice_over_outlined),
+                  label: const Text('Tanya IRIS'))),
+              const SizedBox(height: 10),
+              Wrap(spacing: 10, runSpacing: 10, children: [
+                _gated(OutlinedButton.icon(
+                    onPressed: _busy || _listening ? null : _capture,
+                    icon: const Icon(Icons.photo_camera_outlined),
+                    label: Text(_photo == null ? 'Ambil foto' : 'Ambil foto baru'))),
+                if (_photo != null)
+                  _gated(OutlinedButton.icon(
+                      onPressed: _busy || _listening ? null : _clearPhoto,
+                      icon: const Icon(Icons.hide_image_outlined),
+                      label: const Text('Hapus foto'))),
+                _gated(OutlinedButton.icon(
+                    onPressed: _busy || _listening ? null : _toggleWalk,
+                    icon: Icon(_walking
+                        ? Icons.stop_circle_outlined
+                        : Icons.directions_walk),
+                    label: Text(_walking
+                        ? 'Hentikan pemandu jalan'
+                        : 'Mulai pemandu jalan'))),
+              ]),
+              // What the agent did for the last answer, for the evaluation. The answer itself was
+              // spoken, so the screen reader skips this technical log.
+              if (_stepsTitle.isNotEmpty)
+                ExcludeSemantics(
+                    child: Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(_stepsTitle,
+                                  style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 13,
+                                      color: Color(0xff80efce))),
+                              for (final step in _steps)
+                                Text(step,
+                                    style: const TextStyle(
+                                        fontFamily: 'monospace',
+                                        fontSize: 13,
+                                        color: Color(0xffb5c8d0))),
+                            ]))),
+            ],
             const SizedBox(height: 8),
             TextButton.icon(
                 onPressed: _family,
@@ -721,10 +1060,12 @@ class SettingsPage extends StatefulWidget {
       {super.key,
       required this.native,
       required this.status,
-      required this.online});
+      required this.online,
+      required this.gemma});
   final NativeBridge native;
   final Map<Object?, Object?> status;
   final bool online;
+  final ValueNotifier<GemmaDownload> gemma;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -787,7 +1128,9 @@ class _SettingsPageState extends State<SettingsPage> {
             'face': 'Pengenalan keluarga',
             'depth': 'Perkiraan jarak',
             'speech': 'Perintah suara',
-            'qwen': 'Model bahasa di perangkat'
+            'qwen': 'Model bahasa di perangkat',
+            if (models.containsKey('agentWorld'))
+              'agentWorld': 'Deteksi benda untuk IRIS (YOLO-World)'
           }.entries)
             ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -808,6 +1151,80 @@ class _SettingsPageState extends State<SettingsPage> {
           OutlinedButton(
               onPressed: () => widget.native.call<void>('ttsSettings'),
               child: const Text('Buka pengaturan suara telepon')),
+          if (widget.status.containsKey('arDepth'))
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(widget.status['arDepth'] == true
+                  ? Icons.check_circle_outline
+                  : Icons.info_outline),
+              title: const Text('Jarak dan arahan jalan (ARCore Depth)'),
+              subtitle: Text(widget.status['arDepth'] == true
+                  ? 'Perangkat mendukung pengukuran jarak'
+                  : 'Perangkat tidak mendukung ARCore Depth: hanya arah, tanpa jarak meter')),
+          if (widget.status.containsKey('gemmaReady')) ...[
+            const SizedBox(height: 24),
+            const Text('Gemma 4 lokal',
+                style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text(
+                'Gemma 4 E2B melihat foto kamera dan menjelaskan objek beserta arah dan jaraknya. '
+                'Model diunduh sekali (2,6 GB, sebaiknya lewat Wi-Fi), lalu berjalan tanpa internet. '
+                'Perlu HP dengan RAM minimal 6 GB.'),
+            ValueListenableBuilder<GemmaDownload>(
+                valueListenable: widget.gemma,
+                builder: (context, gemma, _) => Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const SizedBox(height: 12),
+                          Semantics(
+                              liveRegion: true,
+                              child: Text(gemma.describe())),
+                          if (gemma.running || (!gemma.ready && gemma.received > 0))
+                            Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: LinearProgressIndicator(
+                                    value: gemma.fraction,
+                                    semanticsLabel: 'Progres unduhan Gemma')),
+                          const SizedBox(height: 12),
+                          if (gemma.running)
+                            OutlinedButton(
+                                onPressed: () => widget.native
+                                    .call<void>('cancelGemmaDownload'),
+                                child: const Text('Jeda unduhan'))
+                          else if (!gemma.ready)
+                            FilledButton(
+                                onPressed: () async {
+                                  try {
+                                    await widget.native.call<void>('downloadGemma');
+                                    widget.gemma.value = GemmaDownload(
+                                        received: gemma.received,
+                                        total: gemma.total,
+                                        running: true);
+                                  } on PlatformException catch (e) {
+                                    if (mounted)
+                                      setState(() => _notice =
+                                          e.message ?? 'Unduhan gagal dimulai.');
+                                  }
+                                },
+                                child: Text(gemma.received > 0
+                                    ? 'Lanjutkan unduh Gemma 4'
+                                    : 'Unduh Gemma 4 (2,6 GB)'))
+                          else
+                            TextButton(
+                                onPressed: () async {
+                                  try {
+                                    await widget.native.call<void>('deleteGemma');
+                                    widget.gemma.value =
+                                        GemmaDownload(total: gemma.total);
+                                  } on PlatformException catch (e) {
+                                    if (mounted)
+                                      setState(() => _notice =
+                                          e.message ?? 'Gagal menghapus.');
+                                  }
+                                },
+                                child: const Text('Hapus model Gemma dari HP')),
+                        ])),
+          ],
           const SizedBox(height: 24),
           const Text('Penjelasan oleh layanan online',
               style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
@@ -1083,4 +1500,27 @@ class _FamilyPageState extends State<FamilyPage> {
                     }
                   })),
       ]));
+}
+
+/// Download state of the on-demand Gemma 4 model.
+class GemmaDownload {
+  const GemmaDownload(
+      {this.received = 0,
+      this.total = 0,
+      this.ready = false,
+      this.running = false,
+      this.message = ''});
+  final int received, total;
+  final bool ready, running;
+  final String message;
+  double? get fraction => total > 0 ? received / total : null;
+  String describe() {
+    if (ready) return 'Gemma 4 siap dipakai tanpa internet.';
+    final percent = total > 0 ? (received * 100 ~/ total) : 0;
+    final mb = received ~/ 1000000, totalMb = total ~/ 1000000;
+    if (running) return 'Mengunduh Gemma 4: $percent% ($mb dari $totalMb MB).';
+    if (message.isNotEmpty) return message;
+    if (received > 0) return 'Unduhan dijeda di $percent%.';
+    return 'Gemma 4 belum diunduh.';
+  }
 }

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo Spasial IRIS</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .stage { display: grid; gap: 12px; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); align-items: start; }
+  @media (max-width: 760px) { .stage { grid-template-columns: 1fr; } }
+  #topdown { width: 100%; max-width: 360px; }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px; overflow: auto; font-size: .85rem; max-height: 320px; white-space: pre-wrap; }
+  .lanes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
+  .lane { background: var(--surface-2); border-radius: 10px; padding: 10px; text-align: center; }
+  .lane strong { display: block; font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+  .lane.warn strong { color: var(--warn); }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: .85rem; color: var(--muted); margin-top: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Demo Spasial IRIS</h1>
+  <p>Depth Anything V2 (metrik, indoor) + YOLO menghasilkan data spasial berupa jalur, halangan, dan jarak objek. Gemma 4 E2B lalu menarasikan data itu bersama fotonya. Gemma tidak menghitung jarak; semua angka berasal dari data. <a href="index.html">Kembali ke demo utama</a></p>
+  <p id="gpu-status" class="status" role="status"></p>
+</header>
+
+<main>
+  <section aria-labelledby="h-input">
+    <h2 id="h-input">1. Ambil foto</h2>
+    <div class="row">
+      <label class="button">Unggah gambar<input id="file" type="file" accept="image/*" hidden></label>
+      <button id="camera-toggle" type="button">Buka kamera</button>
+      <button id="camera-shot" type="button" hidden>Ambil foto</button>
+      <label class="check"><input id="show-depth" type="checkbox"> Tampilkan peta depth</label>
+    </div>
+    <video id="video" playsinline muted hidden></video>
+    <div class="stage">
+      <canvas id="canvas" width="640" height="480" aria-label="Foto dengan kotak objek, lantai, dan halangan"></canvas>
+      <div>
+        <canvas id="topdown" width="360" height="460" aria-label="Peta dari atas: kamu di bawah, depan ke atas"></canvas>
+        <div class="legend"><span><i style="background:#80efce"></i>lantai</span><span><i style="background:#ffb454"></i>halangan 15 cm–2 m</span><span><i style="background:#ff6b8a"></i>objek YOLO</span></div>
+      </div>
+    </div>
+    <p id="status" class="status" role="status">Belum ada foto.</p>
+  </section>
+
+  <section aria-labelledby="h-scene">
+    <h2 id="h-scene">2. Data spasial</h2>
+    <div class="lanes" id="lanes" aria-live="polite"></div>
+    <details>
+      <summary>Kamera dan lantai</summary>
+      <div class="grid-3">
+        <label>FOV sisi panjang: <output id="fov-out"></output>°<input id="cam-fov" type="range" min="40" max="100" step="1" value="69"></label>
+        <label>Tinggi kamera (manual): <output id="height-out"></output> m<input id="cam-height" type="range" min="0.5" max="2" step="0.05" value="1.3"></label>
+        <label>Menunduk (manual): <output id="pitch-out"></output>°<input id="cam-pitch" type="range" min="-10" max="60" step="1" value="20"></label>
+      </div>
+      <label class="check"><input id="auto-floor" type="checkbox" checked> Cari lantai otomatis dari depth (slider manual dipakai jika gagal)</label>
+      <label class="check"><input id="fix-scale" type="checkbox"> Koreksi skala: anggap tinggi kamera sebenarnya sama dengan slider manual</label>
+      <p class="hint">Koreksi skala memakai tinggi HP sebagai penggaris. Jika depth bilang kamera 1,6 m padahal 1,3 m, semua jarak dikali 1,3/1,6. Di HP, tinggi ini bisa ditanyakan sekali saat awal.</p>
+    </details>
+    <div class="table-wrap"><table id="objects"><thead><tr><th>Objek</th><th>Arah</th><th>Jarak</th><th>Yakin</th></tr></thead><tbody></tbody></table></div>
+    <div class="row"><button id="speak-template" type="button">Bacakan tanpa LLM</button></div>
+    <details>
+      <summary>JSON yang dikirim ke Gemma</summary>
+      <pre id="scene-json">–</pre>
+    </details>
+  </section>
+
+  <section aria-labelledby="h-llm">
+    <h2 id="h-llm">3. Gemma menarasikan</h2>
+    <label for="question">Pertanyaan (kosongkan untuk deskripsi navigasi)</label>
+    <textarea id="question" rows="2" placeholder="Jelaskan apa yang ada di depan saya dan apa yang perlu saya hindari."></textarea>
+    <div class="row">
+      <button type="button" data-question="">Navigasi</button>
+      <button type="button" data-question="Apakah saya bisa jalan lurus? Jika ada halangan, ke mana saya harus bergeser?">Bisa jalan lurus?</button>
+      <button type="button" data-question="Di mana kursi kosong terdekat?">Kursi terdekat</button>
+    </div>
+    <label class="check"><input id="send-image" type="checkbox" checked> Kirim foto juga (untuk kaca, tangga, dan konteks ruangan)</label>
+    <div class="row">
+      <button id="run" type="button" class="primary">Tanya Gemma</button>
+      <button id="stop" type="button">Berhenti</button>
+    </div>
+    <article id="card" class="card">
+      <progress hidden max="100"></progress>
+      <p class="answer" aria-live="polite"></p>
+      <dl class="metrics"></dl>
+      <button type="button" class="speak" hidden>Bacakan jawaban</button>
+    </article>
+    <details>
+      <summary>Prompt lengkap</summary>
+      <pre id="prompt-preview">–</pre>
+    </details>
+    <p class="hint">Unduhan pertama Gemma ±3,4 GB (atau dari demo/hf jika sudah diunduh). Kecepatan di sini adalah GPU laptop, bukan HP.</p>
+  </section>
+</main>
+<script type="module" src="spasial-app.js"></script>
+</body>
+</html>

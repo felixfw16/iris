@@ -26,8 +26,9 @@ object VisionMath {
         return if (sorted.size % 2 == 0) (sorted[sorted.size / 2 - 1] + sorted[sorted.size / 2]) / 2 else sorted[sorted.size / 2]
     }
     /** No metres from relative-depth maps; inputs must already be metric model outputs. */
-    fun reliableDepth(values: List<Float>): Float? {
-        val valid = values.filter { it.isFinite() && it >= .5f && it <= 5f }
+    /** [far] 8 m: TIPSv2 (NYU head) reads up to ~10 m; a door at 6 m is still useful to a walker. */
+    fun reliableDepth(values: List<Float>, near: Float = .3f, far: Float = 8f): Float? {
+        val valid = values.filter { it.isFinite() && it >= near && it <= far }
         if (values.isEmpty() || valid.size < values.size * .7) return null
         val center = median(valid) ?: return null
         val deviation = median(valid.map { abs(it - center) }) ?: return null

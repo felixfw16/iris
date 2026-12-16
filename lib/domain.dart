@@ -31,6 +31,14 @@ const usageGuide = 'Selamat datang di IRIS. '
     'Cari tempat duduk menyebutkan tempat duduk terdekat beserta perkiraan jaraknya, '
     'dan memeriksa keterisiannya melalui kamera. '
     'Periksa selalu dengan tangan sebelum duduk.\n\n'
+    'Bila perangkat mendukung, tersedia IRIS dengan Gemma 4. '
+    'Tanya IRIS merekam pertanyaan lalu menjawabnya di perangkat, misalnya ini uang berapa, '
+    'ini obat apa, ada berapa orang, di mana pintunya, atau ada kursi kosong. '
+    'Gemma 4 diunduh sekali melalui Pengaturan. '
+    'Ambil foto menyimpan satu foto, dan pertanyaan berikutnya membahas foto itu selama dua menit '
+    'atau hingga Anda memilih Hapus foto. '
+    'Mulai pemandu jalan memberi arahan jalan terus-menerus dan peringatan halangan; '
+    'Hentikan pemandu jalan mematikannya.\n\n'
     'Ulangi membacakan hasil terakhir. Berhenti menghentikan pemindaian, '
     'rekaman, dan pembacaan suara.\n\n'
     'Jelaskan foto memerlukan pengaturan online dan mengirim satu foto. '
@@ -163,4 +171,31 @@ class NarrationGate {
     _lastSpokenAt = -100000;
     _nextSpokenAt = -100000;
   }
+}
+
+/// What a spoken request asks for. Anything not listed goes to the IRIS agent (Gemma 4 + tools).
+enum Request { walk, stop, repeat, seat, family, describe, photo, help, agent }
+
+Request parseRequest(String speech) {
+  final s = speech.toLowerCase().replaceAll(RegExp(r'[^a-z\s]'), ' ').trim();
+  final words = s.split(RegExp(r'\s+')).toSet();
+  bool any(List<String> items) => items.any(words.contains);
+  if (any(['berhenti', 'stop', 'diam', 'cukup'])) return Request.stop;
+  if (any(['ulangi', 'ulang'])) return Request.repeat;
+  if (any(['bantuan', 'panduan']) || s.contains('cara pakai')) return Request.help;
+  if (s.contains('pandu saya jalan') ||
+      s.contains('mode jalan') ||
+      s.contains('mulai jalan') ||
+      s.contains('lanjut jalan') ||
+      s.contains('pandu jalan') ||
+      any(['navigasi'])) return Request.walk;
+  // Take the picture first, then ask about it.
+  if (s.contains('ambil foto') || s.contains('foto dulu') || s.contains('foto baru') || any(['potret', 'jepret']))
+    return Request.photo;
+  if (s.contains('kursi kosong') || s.contains('tempat duduk')) return Request.seat;
+  if (any(['keluarga', 'wajah', 'siapa'])) return Request.family;
+  if (s.contains('jelaskan foto') || any(['gpt'])) return Request.describe;
+  // Money, medicine, reading, light, hazards, counting, colours, finding things, the scene and any
+  // other question: the agent routes it (demo/deteksi/agent.py, IrisAgent.kt).
+  return Request.agent;
 }

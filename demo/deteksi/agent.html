@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agen Gemma IRIS</title>
+<style>
+  :root { --bg:#f6f7f8; --card:#fff; --ink:#15191c; --muted:#56626a; --line:#d9dfe3; --accent:#1f6feb; --accent-soft:#e3edff;
+          --ok:#1a7f4b; --ok-soft:#e3f4ea; --brain:#7a3fc2; --brain-soft:#f1e8fb; --tool:#9a5b00; --tool-soft:#fff3dc; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0e1316; --card:#161d21; --ink:#e7edf0; --muted:#9fb0b8; --line:#2a363d;
+          --accent:#58a6ff; --accent-soft:#132a45; --ok:#3fb27f; --ok-soft:#12301f; --brain:#c39af0; --brain-soft:#2a1d3a;
+          --tool:#f0b44c; --tool-soft:#33260d; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:1240px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 18px; }
+  .sub a { color:var(--accent); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .card h2 { font-size:15px; margin:0 0 12px; }
+  .grid { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:16px; }
+  @media (max-width:900px) { .grid { grid-template-columns:1fr; } }
+  .media { position:relative; background:#000; border-radius:8px; overflow:hidden; aspect-ratio:4/3; display:grid; place-items:center; }
+  .media canvas { width:100%; height:100%; object-fit:contain; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  button, .file, select { border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:8px; padding:9px 14px; font:inherit; cursor:pointer; }
+  button.primary { background:#1f6feb; color:#fff; border-color:#1f6feb; font-weight:600; }
+  button:disabled { opacity:.5; cursor:wait; }
+  input[type=text] { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; background:var(--bg); color:var(--ink); margin-top:12px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .chip { font-size:13px; padding:8px 14px; border-radius:999px; }
+  .chip small { color:var(--muted); margin-left:4px; }
+  .answer { font-size:18px; font-weight:600; line-height:1.45; margin:12px 0 4px; min-height:26px; }
+  .total { font-size:13px; color:var(--muted); }
+  .route { display:inline-block; font-size:13px; font-weight:600; padding:4px 10px; border-radius:999px; background:var(--accent-soft); color:var(--accent); margin-bottom:10px; }
+  .route.agent { background:var(--brain-soft); color:var(--brain); }
+  ol.steps { list-style:none; margin:0; padding:0; display:grid; gap:10px; }
+  .step { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .decision { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+  .num { font-weight:700; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .by { font-size:12px; font-weight:700; padding:2px 8px; border-radius:6px; background:var(--accent-soft); color:var(--accent); }
+  .by.gemma { background:var(--brain-soft); color:var(--brain); }
+  code { font:12.5px/1.4 ui-monospace, Consolas, monospace; background:var(--bg); padding:2px 6px; border-radius:6px; word-break:break-word; }
+  .tool { margin:8px 0 0 18px; padding:6px 10px; border-left:3px solid var(--tool); background:var(--tool-soft); border-radius:0 8px 8px 0; font-size:13px; }
+  .tool b { color:var(--tool); }
+  .ms { color:var(--muted); font-variant-numeric:tabular-nums; font-size:12px; }
+  .err { color:#d1242f; white-space:pre-wrap; }
+  .placeholder { color:#c5d0d6; padding:12px; }
+  .stack { font-size:13px; color:var(--muted); margin:6px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Agen Gemma IRIS</h1>
+  <p class="sub">Gemma 4 sebagai otak: Router menangani pertanyaan yang polanya dikenal, sisanya Gemma memilih alat langkah demi langkah (maks 5).
+    <a href="/">Simulasi pipeline biasa</a></p>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Foto dan pertanyaan</h2>
+      <div class="media"><canvas id="canvas" width="640" height="480" aria-label="Foto dengan mask hasil alat"></canvas></div>
+      <div class="row">
+        <label class="file">Unggah foto <input id="upload" type="file" accept="image/*" hidden></label>
+        <button id="sample">Pakai foto contoh</button>
+        <button id="last">Pakai foto terakhir</button>
+        <select id="tests" aria-label="Foto uji"><option value="">Foto uji…</option>
+          <option>uji/uang_50000.jpg</option><option>uji/uang_100000_20000.jpg</option><option>uji/label_harga.jpg</option>
+          <option>uji/obat_amoxicillin.jpg</option><option>uji/obat_kedaluwarsa.jpg</option>
+          <option>uji/rupiah_asli_50000.jpg</option><option>uji/kursi_meja.jpg</option><option>uji/papan_toilet.jpg</option>
+          <option>uji/produk_susu.jpg</option><option>uji/baju_merah.jpg</option><option>uji/ruang_lampu_menyala.jpg</option>
+          <option>uji/ruang_gelap.jpg</option></select>
+      </div>
+      <input id="query" type="text" value="ada berapa orang" aria-label="Pertanyaan">
+      <div class="chips" id="chips"></div>
+      <div class="row"><button class="primary" id="run">Jalankan agen</button></div>
+      <p class="stack">Alat: YOLOv8s-WorldV2 (kotak, kelas dari teks) · FastSAM-s (mask) · Gemma 4 E2B (rencana + VLM)</p>
+    </section>
+
+    <section class="card">
+      <h2>Langkah agen</h2>
+      <span class="route" id="route" hidden></span>
+      <ol class="steps" id="steps"></ol>
+      <p class="answer" id="answer" aria-live="polite"></p>
+      <p class="total" id="total"></p>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const canvas = $('canvas'), ctx = canvas.getContext('2d');
+let photo = null, photoImage = null, items = [], cropBox = null, started = 0;
+
+const examples = [
+  ['ada berapa orang', 'router: hitung'],
+  ['lebih banyak kursi atau meja', 'router: bandingkan'],
+  ['jelaskan bus yang paling besar', 'router: terbesar'],
+  ['ada apa di depan saya', 'router: suasana'],
+  ['ini uang berapa', 'router: uang'],
+  ['ini obat apa', 'router: obat'],
+  ['bacakan tulisan ini', 'router: tulisan'],
+  ['ini apa', 'router: kenali'],
+  ['baju ini warna apa', 'router: warna'],
+  ['di mana kursi', 'router: cari'],
+  ['aman nggak kalau saya jalan lurus', 'router: bahaya'],
+  ['lampunya nyala nggak', 'router: cahaya'],
+  ['boleh nyebrang nggak', 'router: lampu lalu lintas'],
+  ['jam berapa sekarang', 'router: waktu'],
+  ['ada tas di dekat orang itu nggak', 'agen'],
+  ['apa yang dipegang orang paling kiri', 'agen'],
+];
+for (const [text, kind] of examples) {
+  const chip = document.createElement('button');
+  chip.className = 'chip'; chip.innerHTML = `${text}<small>${kind}</small>`;
+  chip.onclick = () => { $('query').value = text; };
+  $('chips').append(chip);
+}
+
+function escape(text) { return String(text).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
+function draw() {
+  if (!photoImage) return;
+  canvas.width = photoImage.naturalWidth; canvas.height = photoImage.naturalHeight;
+  ctx.drawImage(photoImage, 0, 0);
+  const size = Math.max(16, Math.round(canvas.width / 40));
+  ctx.font = `bold ${size}px system-ui`;
+  if (cropBox) {
+    const [x1, y1, x2, y2] = cropBox;
+    ctx.setLineDash([12, 8]); ctx.lineWidth = Math.max(3, canvas.width / 200); ctx.strokeStyle = '#fff';
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1); ctx.setLineDash([]);
+  }
+  for (const item of items) {
+    if (item.polygon && item.polygon.length > 2) {
+      ctx.beginPath(); item.polygon.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath();
+      ctx.globalAlpha = .35; ctx.fillStyle = item.color; ctx.fill(); ctx.globalAlpha = 1;
+    }
+    const [x1, y1, x2, y2] = item.box;
+    ctx.lineWidth = Math.max(2, canvas.width / 320); ctx.strokeStyle = item.color; ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    const tag = `${item.id} ${item.label}`, w = ctx.measureText(tag).width + 12, h = size + 10, top = Math.max(0, y1 - h);
+    ctx.fillStyle = item.color; ctx.fillRect(x1, top, w, h); ctx.fillStyle = '#000'; ctx.fillText(tag, x1 + 6, top + h - 7);
+  }
+}
+function usePhoto(dataUrl) {
+  photo = dataUrl.split(',')[1];
+  photoImage = new Image(); photoImage.onload = () => { items = []; cropBox = null; draw(); }; photoImage.src = dataUrl;
+}
+async function loadUrl(url) {
+  const response = await fetch(url, { cache: 'no-store' });
+  if (!response.ok) return alert('Foto tidak tersedia.');
+  const reader = new FileReader(); reader.onload = () => usePhoto(reader.result); reader.readAsDataURL(await response.blob());
+}
+$('sample').onclick = () => loadUrl('contoh.jpg');
+$('last').onclick = () => loadUrl('terakhir.jpg');
+$('tests').onchange = (event) => { if (event.target.value) loadUrl(event.target.value); };
+$('upload').onchange = (event) => {
+  const file = event.target.files[0]; if (!file) return;
+  const reader = new FileReader(); reader.onload = () => usePhoto(reader.result); reader.readAsDataURL(file);
+};
+
+function stepCard(step) {
+  let card = document.getElementById(`step-${step}`);
+  if (!card) {
+    card = document.createElement('li'); card.className = 'step'; card.id = `step-${step}`;
+    $('steps').append(card);
+  }
+  return card;
+}
+
+$('run').onclick = async () => {
+  const query = $('query').value.trim();
+  if (!query || !photo) return alert('Isi pertanyaan dan pilih foto dulu.');
+  $('steps').innerHTML = ''; $('answer').textContent = ''; $('total').textContent = ''; $('route').hidden = true;
+  items = []; cropBox = null; draw();
+  $('run').disabled = true; started = performance.now();
+  try {
+    const response = await fetch('/agent', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, image_b64: photo }) });
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const event = JSON.parse(buffer.slice(0, newline)); buffer = buffer.slice(newline + 1);
+        if (event.type === 'route') {
+          $('route').hidden = false;
+          $('route').className = 'route' + (event.kind === 'agent' ? ' agent' : '');
+          $('route').textContent = event.kind === 'agent' ? 'Pertanyaan terbuka → agentic loop (Gemma memutuskan)'
+            : `Router: rencana tetap "${event.plan}" → ${event.steps.join(' → ')}`;
+        } else if (event.type === 'decision') {
+          const gemma = event.by !== 'Router';
+          stepCard(event.step).insertAdjacentHTML('beforeend',
+            `<div class="decision"><span class="num">${event.step}</span><span class="by${gemma ? ' gemma' : ''}">${escape(event.by)} memutuskan</span>` +
+            `<code>${escape(JSON.stringify(event.action))}</code>${event.ms != null ? `<span class="ms">${(event.ms / 1000).toFixed(1)} s</span>` : ''}</div>`);
+        } else if (event.type === 'tool') {
+          stepCard(event.step).insertAdjacentHTML('beforeend',
+            `<div class="tool"><b>${escape(event.actor)}</b> ${escape(event.action)} <span class="ms">${(event.ms / 1000).toFixed(1)} s</span><br>${escape(event.result)}</div>`);
+        } else if (event.type === 'masks') { items = event.items; draw(); }
+        else if (event.type === 'crop') { cropBox = event.box; draw(); }
+        else if (event.type === 'answer') $('answer').textContent = event.text;
+        else if (event.type === 'done') $('total').textContent = `Total ${(event.total_ms / 1000).toFixed(1)} s (laptop CPU)`;
+        else if (event.type === 'error') $('answer').innerHTML = `<span class="err">${escape(event.message)}</span>`;
+      }
+    }
+  } catch (error) { $('answer').innerHTML = `<span class="err">${escape(error.message)}</span>`; }
+  finally { $('run').disabled = false; }
+};
+loadUrl('contoh.jpg');
+</script>
+</body>
+</html>
