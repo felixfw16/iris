@@ -25,9 +25,12 @@ final class SpeechService {
 
     func refreshVoice() {
         let indonesian = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("id") }
-        voice = indonesian.first { $0.quality == .premium }
-            ?? indonesian.first { $0.quality == .enhanced }
-            ?? indonesian.first
+        // Premium voices exist from iOS 16; on iOS 15 the best available is enhanced.
+        if #available(iOS 16.0, *), let premium = indonesian.first(where: { $0.quality == .premium }) {
+            voice = premium
+            return
+        }
+        voice = indonesian.first { $0.quality == .enhanced } ?? indonesian.first
     }
 
     func speak(_ text: String) throws {
