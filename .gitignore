@@ -30,3 +30,6 @@ demo/deteksi/uji/kursi_meja.jpg
 # Local tool settings
 .claude/
 .impeccable/
+
+# Design source from pen.dev: kept local, not published
+*.pen

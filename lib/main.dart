@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'home_page.dart';
 
 void main() => runApp(const NetraApp());
@@ -8,6 +9,10 @@ class NetraApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'IRIS',
+        // Indonesian app locale, so TalkBack and VoiceOver read labels with an Indonesian voice.
+        locale: const Locale('id', 'ID'),
+        supportedLocales: const [Locale('id', 'ID')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           useMaterial3: true,

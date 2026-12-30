@@ -39,6 +39,20 @@ final class CameraPreviewView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         previewLayer.frame = bounds
+        // Rotating the phone changes the bounds, so this also turns the preview upright.
+        if let connection = previewLayer.connection, connection.isVideoOrientationSupported,
+           let interface = window?.windowScene?.interfaceOrientation {
+            connection.videoOrientation = CameraPreviewView.videoOrientation(interface)
+        }
+    }
+
+    private static func videoOrientation(_ interface: UIInterfaceOrientation) -> AVCaptureVideoOrientation {
+        switch interface {
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        default: return .portrait
+        }
     }
 }
 
@@ -50,6 +64,9 @@ final class CameraView: NSObject, FlutterPlatformView, AVCaptureVideoDataOutputS
     private let queue = DispatchQueue(label: "com.mfa.iris.camera")
     private var disposed = false
     private var lastFrameAt: Double = 0
+    /// Rotation that turns a back-camera buffer upright. Read and written on `queue` only.
+    private var frameOrientation: CGImagePropertyOrientation = .right
+    private var orientationObserver: NSObjectProtocol?
 
     init(frame: CGRect, host: SessionHost?) {
         container = CameraPreviewView(frame: frame)
@@ -57,7 +74,25 @@ final class CameraView: NSObject, FlutterPlatformView, AVCaptureVideoDataOutputS
         super.init()
         container.previewLayer.session = session
         host?.attachCamera(self)
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        orientationObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.updateFrameOrientation() }
+        updateFrameOrientation()
         bind()
+    }
+
+    private func updateFrameOrientation() {
+        let next: CGImagePropertyOrientation
+        switch UIDevice.current.orientation {
+        case .portrait: next = .right
+        case .portraitUpsideDown: next = .left
+        case .landscapeLeft: next = .up
+        case .landscapeRight: next = .down
+        // Face up, face down or unknown: keep the last upright orientation.
+        default: return
+        }
+        queue.async { [weak self] in self?.frameOrientation = next }
     }
 
     func view() -> UIView {
@@ -121,7 +156,7 @@ final class CameraView: NSObject, FlutterPlatformView, AVCaptureVideoDataOutputS
         guard now - lastFrameAt >= 180 else { return }
         lastFrameAt = now
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let image = CIImage(cvPixelBuffer: buffer).oriented(.right)
+        let image = CIImage(cvPixelBuffer: buffer).oriented(frameOrientation)
         guard let rendered = CameraView.renderer.createCGImage(image, from: image.extent) else {
             host?.emit(["type": "error", "message": "Frame kamera tidak dapat dibaca."])
             return
@@ -133,6 +168,11 @@ final class CameraView: NSObject, FlutterPlatformView, AVCaptureVideoDataOutputS
 
     func dispose() {
         disposed = true
+        if let orientationObserver {
+            NotificationCenter.default.removeObserver(orientationObserver)
+            self.orientationObserver = nil
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        }
         output.setSampleBufferDelegate(nil, queue: nil)
         queue.async { [weak self] in
             guard let self else { return }

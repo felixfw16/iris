@@ -212,6 +212,7 @@
 				97C146EC1CF9000F007C117D /* Resources */,
 				9705A1C41CF9048500538489 /* Embed Frameworks */,
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
+				D7EF6252BFA819D308DDA749 /* Copy IRIS models */,
 			);
 			buildRules = (
 			);
@@ -247,9 +248,10 @@
 			};
 			buildConfigurationList = 97C146E91CF9000F007C117D /* Build configuration list for PBXProject "Runner" */;
 			compatibilityVersion = "Xcode 9.3";
-			developmentRegion = en;
+			developmentRegion = id;
 			hasScannedForEncodings = 0;
 			knownRegions = (
+				id,
 				en,
 				Base,
 			);
@@ -319,6 +321,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" build";
+		};
+		D7EF6252BFA819D308DDA749 /* Copy IRIS models */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Copy IRIS models";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Copies the on-device models into Runner.app/Models, where ModelFiles.swift reads them.\n# Source is the folder scripts/prepare_models.py fills. Missing files only disable the\n# matching feature at runtime, so the build does not fail without them.\nSRC=\"${SRCROOT}/../android/app/src/main/assets/models\"\nDST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Models\"\nmkdir -p \"$DST\"\nfor f in manifest.json objects_oiv7.onnx objects_labels.json depth_yolo26n.onnx mobilefacenet.tflite; do\n  if [ -f \"$SRC/$f\" ]; then cp -f \"$SRC/$f\" \"$DST/$f\"; else echo \"warning: IRIS model $f not found in $SRC\"; fi\ndone\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

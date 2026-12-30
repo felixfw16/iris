@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Speech
+import UIKit
 
 final class SpeechService {
     private let synthesizer = AVSpeechSynthesizer()
@@ -37,7 +38,13 @@ final class SpeechService {
         synthesizer.stopSpeaking(at: .immediate)
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.9
+        // Follow VoiceOver's speaking rate when it is running, so the app voice and the
+        // screen reader speak at the same speed. Otherwise keep the app's own rate.
+        if #available(iOS 14.0, *), UIAccessibility.isVoiceOverRunning {
+            utterance.prefersAssistiveTechnologySettings = true
+        } else {
+            utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.9
+        }
         synthesizer.speak(utterance)
     }
 
