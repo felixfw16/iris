@@ -1,1 +1,7 @@
 #include "Generated.xcconfig"
+
+// ONNX Runtime from scripts/fetch_onnxruntime_ios.sh. Without ios/Frameworks the
+// import is skipped and object recognition reports that the runtime is not linked.
+SWIFT_INCLUDE_PATHS = $(inherited) $(PROJECT_DIR)/Frameworks
+FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*] = $(inherited) $(PROJECT_DIR)/Frameworks/onnxruntime.xcframework/ios-arm64
+FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*] = $(inherited) $(PROJECT_DIR)/Frameworks/onnxruntime.xcframework/ios-arm64_x86_64-simulator

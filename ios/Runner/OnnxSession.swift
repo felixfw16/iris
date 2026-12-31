@@ -1,12 +1,7 @@
 import Foundation
 
-#if canImport(onnxruntime_objc)
-import onnxruntime_objc
-#elseif canImport(onnxruntime)
-import onnxruntime
-#endif
-
-#if canImport(onnxruntime_objc) || canImport(onnxruntime)
+#if canImport(onnxruntime_c)
+import onnxruntime_c
 let onnxRuntimeLinked = true
 #else
 let onnxRuntimeLinked = false
@@ -14,62 +9,136 @@ let onnxRuntimeLinked = false
 
 /// One ONNX Runtime session over a bundled model file.
 ///
-/// The project compiles with or without the `onnxruntime-objc` pod. Without it every
-/// call throws `SessionError.unavailable`, which is the same failure the callers
-/// already reported before the runtime was wired in.
+/// The runtime is ONNX Runtime 1.22.0 from NuGet, fetched by
+/// scripts/fetch_onnxruntime_ios.sh into ios/Frameworks and called through its C API.
+/// Without that folder the project still compiles and every call throws
+/// `SessionError.unavailable`, the failure callers already handle.
 final class OnnxSession {
     static let unlinked = "Runtime ONNX belum tertaut pada paket iOS ini."
 
-    #if canImport(onnxruntime_objc) || canImport(onnxruntime)
-    private static let environment: ORTEnv? = try? ORTEnv(loggingLevel: ORTLoggingLevel.warning)
-    private let session: ORTSession
-    private let inputs: [String]
-    private let outputs: [String]
+    #if canImport(onnxruntime_c)
+    private static let api: UnsafePointer<OrtApi>? = OrtGetApiBase().pointee.GetApi(UInt32(ORT_API_VERSION))
+    private static let environment: OpaquePointer? = {
+        guard let api = OnnxSession.api else { return nil }
+        var env: OpaquePointer?
+        guard (try? ortCheck(api, api.pointee.CreateEnv(ORT_LOGGING_LEVEL_WARNING, "iris", &env))) != nil else {
+            return nil
+        }
+        return env
+    }()
 
-    /// Two intra-op threads, matching the Android sessions. The Objective-C API exposes
-    /// no inter-op setter, so that half of the Android configuration has no counterpart.
+    private let api: UnsafePointer<OrtApi>
+    private var session: OpaquePointer?
+    private var memory: OpaquePointer?
+    private let input: String
+    private let output: String
+
+    /// Two intra-op threads and one inter-op thread, matching the Android sessions.
     init(path: String) throws {
-        guard let environment = OnnxSession.environment else {
+        guard let api = OnnxSession.api, let environment = OnnxSession.environment else {
             throw SessionError.unavailable("Runtime ONNX gagal dimulai.")
         }
-        let options = try ORTSessionOptions()
-        try options.setIntraOpNumThreads(2)
-        session = try ORTSession(env: environment, modelPath: path, sessionOptions: options)
-        inputs = try session.inputNames()
-        outputs = try session.outputNames()
-        guard inputs.first?.isEmpty == false, !outputs.isEmpty else {
-            throw SessionError.unavailable("Model ONNX tidak memiliki masukan atau keluaran.")
+        var options: OpaquePointer?
+        try ortCheck(api, api.pointee.CreateSessionOptions(&options))
+        defer { api.pointee.ReleaseSessionOptions(options) }
+        try ortCheck(api, api.pointee.SetIntraOpNumThreads(options, 2))
+        try ortCheck(api, api.pointee.SetInterOpNumThreads(options, 1))
+
+        var created: OpaquePointer?
+        try ortCheck(api, api.pointee.CreateSession(environment, path, options, &created))
+        var memory: OpaquePointer?
+        do {
+            var inputs = 0, outputs = 0
+            try ortCheck(api, api.pointee.SessionGetInputCount(created, &inputs))
+            try ortCheck(api, api.pointee.SessionGetOutputCount(created, &outputs))
+            guard inputs > 0, outputs > 0 else {
+                throw SessionError.unavailable("Model ONNX tidak memiliki masukan atau keluaran.")
+            }
+            input = try OnnxSession.name(api, created, output: false)
+            output = try OnnxSession.name(api, created, output: true)
+            guard !input.isEmpty else {
+                throw SessionError.unavailable("Model ONNX tidak memiliki masukan atau keluaran.")
+            }
+            try ortCheck(api, api.pointee.CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memory))
+        } catch {
+            api.pointee.ReleaseMemoryInfo(memory)
+            api.pointee.ReleaseSession(created)
+            throw error
         }
+        self.api = api
+        self.session = created
+        self.memory = memory
     }
+
+    deinit { close() }
 
     /// Runs the first input and returns the first output as floats plus its shape.
     func run(_ values: [Float], shape: [Int]) throws -> (values: [Float], shape: [Int]) {
-        guard let input = inputs.first, let output = outputs.first else {
-            throw SessionError.unavailable(OnnxSession.unlinked)
+        guard let session, let memory else { throw SessionError.unavailable(OnnxSession.unlinked) }
+        var data = values
+        let dims = shape.map { Int64($0) }
+        // The tensor borrows `data` without copying, so the run stays inside this closure.
+        return try data.withUnsafeMutableBytes { bytes -> (values: [Float], shape: [Int]) in
+            var tensor: OpaquePointer?
+            try dims.withUnsafeBufferPointer { d in
+                try ortCheck(api, api.pointee.CreateTensorWithDataAsOrtValue(
+                    memory, bytes.baseAddress, bytes.count, d.baseAddress, d.count,
+                    ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &tensor))
+            }
+            defer { api.pointee.ReleaseValue(tensor) }
+
+            var produced: OpaquePointer?
+            try input.withCString { inName in
+                try output.withCString { outName in
+                    let inNames: [UnsafePointer<CChar>?] = [inName]
+                    let outNames: [UnsafePointer<CChar>?] = [outName]
+                    let inValues: [OpaquePointer?] = [tensor]
+                    try ortCheck(api, api.pointee.Run(session, nil, inNames, inValues, 1, outNames, 1, &produced))
+                }
+            }
+            guard let produced else {
+                throw SessionError.unavailable("Model ONNX tidak mengembalikan keluaran.")
+            }
+            defer { api.pointee.ReleaseValue(produced) }
+
+            var info: OpaquePointer?
+            try ortCheck(api, api.pointee.GetTensorTypeAndShape(produced, &info))
+            defer { api.pointee.ReleaseTensorTypeAndShapeInfo(info) }
+            var count = 0, rank = 0
+            try ortCheck(api, api.pointee.GetTensorShapeElementCount(info, &count))
+            try ortCheck(api, api.pointee.GetDimensionsCount(info, &rank))
+            var outShape = [Int64](repeating: 0, count: rank)
+            try ortCheck(api, api.pointee.GetDimensions(info, &outShape, rank))
+            var raw: UnsafeMutableRawPointer?
+            try ortCheck(api, api.pointee.GetTensorMutableData(produced, &raw))
+            guard let raw else {
+                throw SessionError.unavailable("Model ONNX tidak mengembalikan keluaran.")
+            }
+            let floats = Array(UnsafeBufferPointer(start: raw.assumingMemoryBound(to: Float.self), count: count))
+            return (floats, outShape.map { Int($0) })
         }
-        let data = values.withUnsafeBufferPointer { NSMutableData(bytes: $0.baseAddress, length: $0.count * 4) }
-        let tensor = try ORTValue(
-            tensorData: data,
-            elementType: ORTTensorElementDataType.float,
-            shape: shape.map { NSNumber(value: $0) }
-        )
-        let result = try session.run(
-            withInputs: [input: tensor],
-            outputNames: Set([output]),
-            runOptions: nil
-        )
-        guard let produced = result[output] else {
-            throw SessionError.unavailable("Model ONNX tidak mengembalikan keluaran.")
-        }
-        let info = try produced.tensorTypeAndShapeInfo()
-        let raw = Data(referencing: try produced.tensorData())
-        let floats = raw.withUnsafeBytes { buffer -> [Float] in
-            Array(buffer.bindMemory(to: Float.self))
-        }
-        return (floats, info.shape.map { $0.intValue })
     }
 
-    func close() {}
+    func close() {
+        api.pointee.ReleaseMemoryInfo(memory)
+        memory = nil
+        api.pointee.ReleaseSession(session)
+        session = nil
+    }
+
+    private static func name(_ api: UnsafePointer<OrtApi>, _ session: OpaquePointer?, output: Bool) throws -> String {
+        var allocator: UnsafeMutablePointer<OrtAllocator>?
+        try ortCheck(api, api.pointee.GetAllocatorWithDefaultOptions(&allocator))
+        var raw: UnsafeMutablePointer<CChar>?
+        try ortCheck(api, output
+            ? api.pointee.SessionGetOutputName(session, 0, allocator, &raw)
+            : api.pointee.SessionGetInputName(session, 0, allocator, &raw))
+        guard let raw else { return "" }
+        defer {
+            if let status = api.pointee.AllocatorFree(allocator, raw) { api.pointee.ReleaseStatus(status) }
+        }
+        return String(cString: raw)
+    }
     #else
     init(path: String) throws {
         throw SessionError.unavailable(OnnxSession.unlinked)
@@ -82,3 +151,13 @@ final class OnnxSession {
     func close() {}
     #endif
 }
+
+#if canImport(onnxruntime_c)
+/// Turns an ONNX Runtime status into a thrown error and frees it. A nil status is success.
+private func ortCheck(_ api: UnsafePointer<OrtApi>, _ status: OrtStatusPtr?) throws {
+    guard let status else { return }
+    let message = api.pointee.GetErrorMessage(status).map { String(cString: $0) } ?? "kesalahan tidak diketahui"
+    api.pointee.ReleaseStatus(status)
+    throw SessionError.unavailable("ONNX Runtime: \(message)")
+}
+#endif

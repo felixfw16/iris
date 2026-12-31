@@ -33,3 +33,6 @@ demo/deteksi/uji/kursi_meja.jpg
 
 # Design source from pen.dev: kept local, not published
 *.pen
+
+# ONNX Runtime for iOS, fetched by scripts/fetch_onnxruntime_ios.sh
+ios/Frameworks/
